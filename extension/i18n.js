@@ -302,6 +302,8 @@
       toastSavedSessionTabRestored: 'Restored tab',
       toastSessionDeleted: 'Session deleted',
       toastSessionActionFailed: 'Could not update saved tabs',
+      resizeWorkspaceColumns: 'Resize left and right columns',
+      showLeftColumnLabel: 'Show left column',
     },
     'zh-CN': {
       emptyTitle: '标签页清零了。',
@@ -578,6 +580,8 @@
       toastSavedSessionTabRestored: '标签页已恢复',
       toastSessionDeleted: '会话已删除',
       toastSessionActionFailed: '无法更新已保存标签页',
+      resizeWorkspaceColumns: '拖动调整左右栏宽度比例',
+      showLeftColumnLabel: '显示左栏',
     },
   };
 
@@ -658,6 +662,8 @@
     'Remove quick tab': '删除快捷链接',
     'Sync Chrome tab groups': '同步Chrome标签组',
     'Homepages': '主页',
+    'Resize left and right columns': '拖动调整左右栏宽度比例',
+    'Show left column': '显示左栏',
   };
 
   function i18nFormat(template, vars = {}) {

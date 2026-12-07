@@ -2893,28 +2893,47 @@ function stopPageChipAutoScroll() {
   }
 }
 
+function getOpenTabsScrollContainer() {
+  const section = document.getElementById('openTabsSection');
+  if (!section) return null;
+  const maxScroll = Math.max(0, section.scrollHeight - section.clientHeight);
+  if (maxScroll <= 1) return null;
+  const style = typeof getComputedStyle === 'function' ? getComputedStyle(section) : null;
+  const overflowY = style?.overflowY || '';
+  if (overflowY === 'auto' || overflowY === 'scroll') return section;
+  return null;
+}
+
 function updatePageChipAutoScroll(clientX, clientY) {
   if (!pageChipDragState || !draggedPageChipId) return;
   pageChipDragState.lastClientX = clientX;
   pageChipDragState.lastClientY = clientY;
 
-  const viewportHeight = window.innerHeight;
-  const maxScroll = Math.max(0, document.documentElement.scrollHeight - viewportHeight);
+  const paneContainer = getOpenTabsScrollContainer();
+  const paneRect = paneContainer ? paneContainer.getBoundingClientRect() : null;
+  const topBound = paneRect ? paneRect.top : 0;
+  const bottomBound = paneRect ? paneRect.bottom : window.innerHeight;
+  const currentScroll = paneContainer ? paneContainer.scrollTop : window.scrollY;
+  const maxScroll = paneContainer
+    ? Math.max(0, paneContainer.scrollHeight - paneContainer.clientHeight)
+    : Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+
   if (maxScroll <= 0) {
     stopPageChipAutoScroll();
     return;
   }
 
-  const bottomZone = viewportHeight - PAGE_CHIP_EDGE_SCROLL_ZONE;
+  const topZone = topBound + PAGE_CHIP_EDGE_SCROLL_ZONE;
+  const bottomZone = bottomBound - PAGE_CHIP_EDGE_SCROLL_ZONE;
   let delta = 0;
-  if (clientY < PAGE_CHIP_EDGE_SCROLL_ZONE) {
-    const intensity = 1 - Math.max(0, clientY) / PAGE_CHIP_EDGE_SCROLL_ZONE;
+  if (clientY < topZone) {
+    const intensity = 1 - Math.max(0, clientY - topBound) / PAGE_CHIP_EDGE_SCROLL_ZONE;
     delta = -Math.max(2, Math.round(PAGE_CHIP_EDGE_SCROLL_SPEED * intensity));
-    if (window.scrollY <= 0) delta = 0;
+    if (currentScroll <= 0) delta = 0;
   } else if (clientY > bottomZone) {
     const intensity = Math.min(1, (clientY - bottomZone) / PAGE_CHIP_EDGE_SCROLL_ZONE);
     delta = Math.max(2, Math.round(PAGE_CHIP_EDGE_SCROLL_SPEED * intensity));
-    if (window.scrollY >= maxScroll) delta = 0;
+    if (currentScroll >= maxScroll) delta = 0;
   }
 
   if (!delta) {
@@ -2930,8 +2949,13 @@ function updatePageChipAutoScroll(clientX, clientY) {
     const x = pageChipDragState.lastClientX;
     const y = pageChipDragState.lastClientY;
     if (x == null || y == null) return;
-    window.scrollBy(0, delta);
-    // The page moved under a stationary pointer, so the drop target must be
+    const activePane = getOpenTabsScrollContainer();
+    if (activePane) {
+      activePane.scrollTop += delta;
+    } else {
+      window.scrollBy(0, delta);
+    }
+    // The list moved under a stationary pointer, so the drop target must be
     // resolved again at the same viewport point.
     previewPageChipOrder(x, y);
     updatePageChipAutoScroll(x, y);
@@ -5233,6 +5257,12 @@ function renderWorkspaceThemeTools() {
             </label>
           </div>
           <div class="theme-menu-section">
+            <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
+              <button class="theme-toggle-switch ${!(globalThis.TabHarborPaneSplit?.getPaneSplitState?.().leftCollapsed) ? 'is-active' : ''}" type="button" data-action="toggle-left-pane" aria-pressed="${!(globalThis.TabHarborPaneSplit?.getPaneSplitState?.().leftCollapsed) ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('showLeftColumnLabel') : 'Show left column'}"></button>
+              <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('showLeftColumnLabel') : 'Show left column'}</span>
+            </label>
+          </div>
+          <div class="theme-menu-section">
             <div class="theme-menu-row theme-menu-row-inline-choices">
               <div class="theme-menu-label">${runtimeT ? runtimeT('searchEngineLabel') : 'Search engine'}</div>
               <div class="theme-mode-options" role="group" aria-label="${runtimeT ? runtimeT('searchEngineLabel') : 'Search engine'}">
@@ -5369,6 +5399,11 @@ function syncWorkspaceTopNavMarkup(markup = '', visible = true) {
   navHost.innerHTML = markup;
   navHost.style.display = visible ? 'flex' : 'none';
   if (typeof renderThemeMenu === 'function') renderThemeMenu();
+  if (globalThis.TabHarborPaneSplit?.syncSettingsToggle) {
+    globalThis.TabHarborPaneSplit.syncSettingsToggle(
+      globalThis.TabHarborPaneSplit.getPaneSplitState?.().leftCollapsed === true,
+    );
+  }
 }
 
 function buildOpenTabsSectionActions() {
@@ -5879,10 +5914,21 @@ async function collapseChromeGroupsForCurrentTabHarborTab() {
   await collapseChromeTabGroupsInWindow(currentTab.windowId);
 }
 
+function getWorkspacePaneScrollElements() {
+  const leftCollapsed = globalThis.TabHarborPaneSplit?.getPaneSplitState?.().leftCollapsed === true;
+  const openTabsEl = leftCollapsed ? null : document.getElementById('openTabsSection');
+  const rightRailEl = document.querySelector('#dashboardColumns > .page-header');
+  return [openTabsEl, rightRailEl].filter(Boolean);
+}
+
 function updateBackToTopVisibility() {
   const button = document.getElementById('backToTopBtn');
   if (!button) return;
-  const shouldShow = window.scrollY > 320;
+  const paneMaxScroll = getWorkspacePaneScrollElements().reduce(
+    (max, el) => Math.max(max, Number(el.scrollTop) || 0),
+    0,
+  );
+  const shouldShow = Math.max(window.scrollY, paneMaxScroll) > 320;
   button.classList.toggle('visible', shouldShow);
 }
 
@@ -6178,6 +6224,12 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  if (action === 'toggle-left-pane') {
+    await globalThis.TabHarborPaneSplit?.toggleLeftPane?.();
+    updateBackToTopVisibility();
+    return;
+  }
+
   const card = actionEl.closest('.mission-card');
 
   if (action === 'save-current-window-session') {
@@ -6316,6 +6368,9 @@ document.addEventListener('click', async (e) => {
     if (Date.now() < suppressJumpUntil) return;
     const domainId = actionEl.dataset.domainId;
     if (!domainId) return;
+    if (globalThis.TabHarborPaneSplit?.getPaneSplitState?.().leftCollapsed) {
+      await globalThis.TabHarborPaneSplit.expandLeftPane();
+    }
     const target = document.querySelector(`.mission-card[data-domain-id="${domainId}"]`);
     if (!target) return;
     target.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -7074,9 +7129,17 @@ document.addEventListener('click', (e) => {
   const backToTopBtn = e.target.closest('#backToTopBtn');
   if (!backToTopBtn) return;
 
+  const behavior = prefersReducedMotion() ? 'auto' : 'smooth';
   window.scrollTo({
     top: 0,
     behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+  });
+  getWorkspacePaneScrollElements().forEach((el) => {
+    if (typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: 0, behavior });
+    } else {
+      el.scrollTop = 0;
+    }
   });
 });
 
@@ -8009,6 +8072,7 @@ async function initializeDashboardRuntime() {
   );
   await loadThemePreferences();
   syncSearchPlaceholder();
+  await globalThis.TabHarborPaneSplit?.mountPaneSplit?.();
   globalThis.TabHarborWallpaperRuntime?.init();
   sleepControlEnabled = (typeof themePreferences !== 'undefined' && themePreferences.sleepControlEnabled === true);
 
@@ -8151,6 +8215,11 @@ function mountDashboardRuntime() {
   if (!window.__tabHarborRuntimeMounted) {
     document.addEventListener('pointerdown', disableEntryAnimations, { capture: true, passive: true });
     window.addEventListener('scroll', updateBackToTopVisibility, { passive: true });
+    [document.getElementById('openTabsSection'), document.querySelector('#dashboardColumns > .page-header')]
+      .filter(Boolean)
+      .forEach((el) => {
+        el.addEventListener('scroll', updateBackToTopVisibility, { passive: true });
+      });
     // Any chrome.* call after the extension reloaded throws; a rejected promise
     // from a user action would otherwise leave the page as a silent zombie.
     window.addEventListener('unhandledrejection', (event) => {

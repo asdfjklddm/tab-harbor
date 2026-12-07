@@ -1,0 +1,16 @@
+{
+  "name": "tab-harbor",
+  "version": "1.1.2",
+  "private": true,
+  "description": "A new tab dashboard for organizing open tabs, quick links, todos, and saved tab sessions in one calm workspace.",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node --check server.js && node --check chrome-preview-shim.js",
+    "lint": "node --check server.js && node --check chrome-preview-shim.js",
+    "test": "node --test extension/*.test.js extension/popup/*.test.js"
+  },
+  "dependencies": {
+    "express": "^5.3.0"
+  }
+}

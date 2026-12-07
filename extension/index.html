@@ -51,6 +51,13 @@
         <div class="missions" id="openTabsMissions"></div>
       </div>
 
+      <!-- SPLITTER: drag to resize left/right ratio or pull far left to hide left column -->
+      <div class="dashboard-splitter" id="dashboardSplitter" role="separator" aria-orientation="vertical"
+        aria-label="Resize left and right columns" aria-valuemin="0" aria-valuemax="72" aria-valuenow="59"
+        tabindex="0">
+        <span class="dashboard-splitter-rail" aria-hidden="true"></span>
+      </div>
+
       <!-- RIGHT RAIL: greeting + date -->
       <header class="page-header">
         <div class="header-left">
@@ -386,6 +393,7 @@
   <script src="drawer-manager.js"></script>
   <script src="chrome-tab-groups-import.js"></script>
   <script src="chrome-tab-groups-sync.js"></script>
+  <script src="pane-split.js"></script>
   <script src="dashboard-runtime.js"></script>
 
   <!-- Main dashboard logic — loads last so the DOM is ready -->

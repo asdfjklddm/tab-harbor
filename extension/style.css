@@ -4224,6 +4224,280 @@ body.entry-animations-enabled .deferred-column .section-header {
 .dashboard-columns .page-header {
     grid-column: 2;
     grid-row: 1;
+    min-width: 0;
+}
+
+.dashboard-splitter {
+    display: none;
+}
+
+body.is-pane-resizing,
+body.is-pane-resizing * {
+    cursor: col-resize !important;
+    user-select: none !important;
+}
+
+@media (min-width: 961px) {
+    .container:has(> #homePage.is-active) {
+        --pane-splitter-width: 28px;
+        height: 100vh;
+        height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        padding: 28px 32px 20px;
+    }
+
+    .container:has(> #homePage.is-active) > .group-nav-wide {
+        flex: 0 0 auto;
+    }
+
+    .container:has(> #homePage.is-active) #workspaceTopNav .group-nav-list[data-nav-kind="open-tabs"] {
+        flex: 0 1 calc((100% - var(--pane-splitter-width)) * var(--pane-left-ratio, 0.587));
+        max-width: calc((100% - var(--pane-splitter-width)) * var(--pane-left-ratio, 0.587));
+    }
+
+    .container:has(> #homePage.is-active) #workspaceTopNav .workspace-page-switch {
+        margin-left: auto;
+    }
+
+    .container.is-left-pane-collapsed:has(> #homePage.is-active) #workspaceTopNav {
+        justify-content: flex-end;
+    }
+
+    .container.is-left-pane-collapsed:has(> #homePage.is-active) #workspaceTopNav .group-nav-list[data-nav-kind="open-tabs"],
+    .container.is-left-pane-collapsed:has(> #homePage.is-active) #workspaceTopNav .tab-out-dupe-banner {
+        display: none !important;
+    }
+
+    .container.is-left-pane-collapsed:has(> #homePage.is-active) #homePage > footer {
+        justify-content: flex-end;
+    }
+
+    .container.is-left-pane-collapsed:has(> #homePage.is-active) #homePage > footer .footer-stats {
+        display: none !important;
+    }
+
+    #homePage.is-active {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow: hidden;
+    }
+
+    #homePage.is-active > footer {
+        flex: 0 0 auto;
+        margin-top: 12px;
+        padding-top: 14px;
+    }
+
+    #dashboardColumns {
+        flex: 1 1 auto;
+        min-height: 0;
+        height: 100%;
+        grid-template-columns:
+            minmax(0, calc((100% - var(--pane-splitter-width, 28px)) * var(--pane-left-ratio, 0.587)))
+            var(--pane-splitter-width, 28px)
+            minmax(0, 1fr);
+        column-gap: 0;
+        row-gap: 0;
+        align-items: stretch;
+        overflow: hidden;
+    }
+
+    #dashboardColumns > .active-section {
+        grid-column: 1;
+        grid-row: 1;
+        height: 100%;
+        min-height: 0;
+        overflow-y: auto;
+        overflow-x: hidden;
+        overscroll-behavior: contain;
+        padding: 2px 10px 28px 2px;
+        scrollbar-width: thin;
+        scrollbar-color: transparent transparent;
+    }
+
+    #dashboardColumns > .page-header {
+        grid-column: 3;
+        grid-row: 1;
+        height: 100%;
+        min-height: 0;
+        min-width: 0;
+        overflow-y: auto;
+        overflow-x: hidden;
+        overscroll-behavior: contain;
+        padding: 8px 10px 32px 8px;
+        scrollbar-width: thin;
+        scrollbar-color: transparent transparent;
+    }
+
+    #dashboardColumns > .active-section.is-scrolling,
+    #dashboardColumns > .page-header.is-scrolling {
+        scrollbar-color: color-mix(in srgb, var(--warm-gray) 68%, transparent) transparent;
+    }
+
+    #dashboardColumns > .page-header .header-title-row {
+        flex-wrap: wrap;
+        row-gap: 6px;
+    }
+
+    #dashboardColumns > .active-section::-webkit-scrollbar,
+    #dashboardColumns > .page-header::-webkit-scrollbar {
+        width: 6px;
+    }
+
+    #dashboardColumns > .active-section::-webkit-scrollbar-track,
+    #dashboardColumns > .page-header::-webkit-scrollbar-track {
+        background: transparent;
+    }
+
+    #dashboardColumns > .active-section::-webkit-scrollbar-thumb,
+    #dashboardColumns > .page-header::-webkit-scrollbar-thumb {
+        border-radius: 999px;
+        background-color: transparent;
+    }
+
+    #dashboardColumns > .active-section.is-scrolling::-webkit-scrollbar-thumb,
+    #dashboardColumns > .page-header.is-scrolling::-webkit-scrollbar-thumb {
+        background-color: color-mix(in srgb, var(--warm-gray) 64%, transparent);
+    }
+
+    #dashboardColumns > .active-section.is-scrolling::-webkit-scrollbar-thumb:hover,
+    #dashboardColumns > .page-header.is-scrolling::-webkit-scrollbar-thumb:hover {
+        background-color: color-mix(in srgb, var(--workspace-accent-border) 72%, var(--warm-gray) 28%);
+    }
+
+    #dashboardColumns > .dashboard-splitter {
+        grid-column: 2;
+        grid-row: 1;
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        align-self: stretch;
+        cursor: col-resize;
+        touch-action: none;
+        user-select: none;
+        outline: none;
+    }
+
+    .dashboard-splitter-rail {
+        position: relative;
+        width: 1.5px;
+        height: calc(100% - 24px);
+        border-radius: 999px;
+        background: linear-gradient(
+            to bottom,
+            transparent 0%,
+            color-mix(in srgb, var(--warm-gray) 56%, transparent) 12%,
+            color-mix(in srgb, var(--warm-gray) 56%, transparent) 88%,
+            transparent 100%
+        );
+        opacity: 0.78;
+        transition:
+            width 0.16s ease,
+            opacity 0.16s ease,
+            background 0.16s ease,
+            box-shadow 0.16s ease;
+    }
+
+    .dashboard-splitter-rail::after {
+        content: "";
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        width: 4px;
+        height: 36px;
+        border-radius: 999px;
+        transform: translate(-50%, -50%);
+        background: color-mix(in srgb, var(--warm-gray) 84%, var(--workspace-accent) 16%);
+        opacity: 0.78;
+        transition:
+            height 0.16s ease,
+            width 0.16s ease,
+            background 0.16s ease,
+            opacity 0.16s ease;
+    }
+
+    .dashboard-splitter:hover .dashboard-splitter-rail,
+    .dashboard-splitter.is-dragging .dashboard-splitter-rail {
+        width: 2px;
+        opacity: 1;
+        background: linear-gradient(
+            to bottom,
+            transparent 0%,
+            color-mix(in srgb, var(--workspace-accent-border) 76%, transparent) 10%,
+            color-mix(in srgb, var(--workspace-accent-border) 76%, transparent) 90%,
+            transparent 100%
+        );
+    }
+
+    .dashboard-splitter:hover .dashboard-splitter-rail::after,
+    .dashboard-splitter.is-dragging .dashboard-splitter-rail::after {
+        height: 48px;
+        background: var(--workspace-accent);
+        opacity: 1;
+    }
+
+    .dashboard-splitter:focus-visible .dashboard-splitter-rail {
+        width: 2px;
+        opacity: 1;
+        background: var(--focus-ring);
+        box-shadow: var(--focus-ring-shadow);
+    }
+
+    .dashboard-splitter:focus-visible .dashboard-splitter-rail::after {
+        height: 48px;
+        background: var(--focus-ring);
+        opacity: 1;
+    }
+
+    .dashboard-splitter.is-near-collapse .dashboard-splitter-rail,
+    .dashboard-splitter.is-near-collapse .dashboard-splitter-rail::after {
+        background: var(--accent-amber);
+        opacity: 1;
+    }
+
+    #dashboardColumns.is-left-collapsed {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    #dashboardColumns.is-left-collapsed > .active-section {
+        display: none !important;
+    }
+
+    #dashboardColumns.is-left-collapsed > .dashboard-splitter:not(.is-dragging) {
+        display: none !important;
+    }
+
+    #dashboardColumns.is-left-collapsed > .page-header {
+        grid-column: 1;
+        justify-content: center;
+        padding-left: 16px;
+        padding-right: 16px;
+    }
+
+    #dashboardColumns.is-left-collapsed:has(> .dashboard-splitter.is-dragging) {
+        grid-template-columns: 0px var(--pane-splitter-width, 28px) minmax(0, 1fr);
+    }
+
+    #dashboardColumns.is-left-collapsed:has(> .dashboard-splitter.is-dragging) > .page-header {
+        grid-column: 3;
+    }
+
+    #dashboardColumns.is-left-collapsed > .page-header > .header-left {
+        max-width: 720px;
+        margin: 0 auto;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .dashboard-splitter-rail,
+    .dashboard-splitter-rail::after {
+        transition: none;
+    }
 }
 
 .drawer-trigger-stack {
