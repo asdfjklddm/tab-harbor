@@ -26,12 +26,14 @@ require('./theme-palettes.js');
 require('./theme-controls.js');
 
 const {
+  THEME_MENU_TAB_ORDER,
   buildSearchUrlForQuery,
   filterRealTabs,
   getResolvedThemeDefinition,
   getResolvedTone,
   normalizeShortcutUrl,
   normalizeQuickShortcuts,
+  normalizeThemeMenuTab,
   normalizeThemePreferences,
 } = globalThis.TabOutThemeControls;
 
@@ -367,4 +369,48 @@ test('legacy overlay migration resolves system dark mode before it is saved', ()
     assert.equal(prefs.wallpaperOverlay,37);
     assert.ok(prefs.wallpaperOverlayTint > 59 && prefs.wallpaperOverlayTint < 60);
   } finally { window.matchMedia=original; }
+});
+
+test('header display preferences default on, clamp font scale, and validate alignment and placement', () => {
+  const defaults = normalizeThemePreferences({});
+  assert.equal(defaults.showGreeting, true);
+  assert.equal(defaults.showClock, true);
+  assert.equal(defaults.showDate, true);
+  assert.equal(defaults.headerInfoScale, 100);
+  assert.equal(defaults.headerInfoAlign, 'left');
+  assert.equal(defaults.headerInfoPlacement, 'above-search');
+
+  const custom = normalizeThemePreferences({
+    showGreeting: false,
+    showClock: true,
+    showDate: false,
+    headerInfoScale: 190,
+    headerInfoAlign: 'center',
+    headerInfoPlacement: 'below-search',
+  });
+  assert.equal(custom.showGreeting, false);
+  assert.equal(custom.showClock, true);
+  assert.equal(custom.showDate, false);
+  assert.equal(custom.headerInfoScale, 160);
+  assert.equal(custom.headerInfoAlign, 'center');
+  assert.equal(custom.headerInfoPlacement, 'below-search');
+
+  const lowAndInvalid = normalizeThemePreferences({
+    headerInfoScale: 40,
+    headerInfoAlign: 'justify',
+    headerInfoPlacement: 'floating',
+  });
+  assert.equal(lowAndInvalid.headerInfoScale, 70);
+  assert.equal(lowAndInvalid.headerInfoAlign, 'left');
+  assert.equal(lowAndInvalid.headerInfoPlacement, 'above-search');
+});
+
+test('normalizeThemeMenuTab supports all five desk settings categories and falls back to appearance', () => {
+  assert.deepEqual(THEME_MENU_TAB_ORDER, ['appearance', 'wallpaper', 'layout', 'features', 'general']);
+  for (const tabId of THEME_MENU_TAB_ORDER) {
+    assert.equal(normalizeThemeMenuTab(tabId), tabId);
+  }
+  assert.equal(normalizeThemeMenuTab('unknown'), 'appearance');
+  assert.equal(normalizeThemeMenuTab(''), 'appearance');
+  assert.equal(normalizeThemeMenuTab(null), 'appearance');
 });

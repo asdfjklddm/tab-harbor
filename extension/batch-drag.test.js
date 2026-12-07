@@ -125,83 +125,6 @@ test('buildBatchOrderedIdsFromList ignores non-chip children when computing the 
   assert.deepEqual(fn(list, ['B']), ['A', 'B', 'C']);
 });
 
-// ---------------------------------------------------------------------------
-// Behavioral: buildBatchMergeGroupTitle
-// ---------------------------------------------------------------------------
-test('buildBatchMergeGroupTitle derives the group name from tab content', () => {
-  // Load the REAL friendlyDomain from ui-helpers.js — a stubbed weaker domain
-  // function would let a broken friendlyDomain call stay green (C1).
-  const fn = new Function(`
-    ${extractConst(uiHelpersJs, 'FRIENDLY_DOMAINS')}
-    ${extractFn(uiHelpersJs, 'capitalize')}
-    ${extractFn(uiHelpersJs, 'friendlyDomain')}
-    ${extractFn(runtimeJs, 'buildBatchMergeGroupTitle')}
-    return buildBatchMergeGroupTitle;
-  `)();
-  // id → { url, title }: 0-2 same domain, 3 a different domain, 4 unresolvable.
-  const tabs = [
-    { id: 0, url: 'https://github.com/foo', title: 'Foo · GitHub' },
-    { id: 1, url: 'https://github.com/bar', title: 'Bar · GitHub' },
-    { id: 2, url: 'https://github.com/baz', title: 'Baz · GitHub' },
-    { id: 3, url: 'https://news.ycombinator.com/item', title: 'HN item' },
-    { id: 4, url: 'chrome://settings', title: 'Settings page' },
-  ];
-  globalThis.getTabsByIds = (ids) => tabs.filter(t => ids.includes(t.id));
-  globalThis.runtimeT = null;
-
-  // Single domain → bare site name; github.com keeps its canonical casing.
-  assert.equal(fn([0, 1, 2]), 'GitHub');
-  // Mixed domains → most frequent domain with a ×count suffix.
-  assert.equal(fn([0, 1, 3]), 'GitHub ×2');
-  // Non-brand domain goes through the real friendlyDomain mapping.
-  assert.equal(fn([3]), 'Hacker News');
-  // Unresolvable URL → first tab's title.
-  assert.equal(fn([4]), 'Settings page');
-  delete globalThis.getTabsByIds;
-  delete globalThis.runtimeT;
-});
-
-test('mergeTabsIntoChromeGroup reports update failure after group creation (C5)', async () => {
-  const fn = new Function(`${extractFn(runtimeJs, 'mergeTabsIntoChromeGroup')}\nreturn mergeTabsIntoChromeGroup;`)();
-  globalThis.muteChromeGroupEvents = () => {};
-  globalThis.groupTabsWithStaleRetry = async () => ({ groupId: 901, mergedTabIds: [1, 2] });
-  globalThis.chrome = {
-    tabGroups: { update: async () => { throw new Error('rename denied'); } },
-  };
-  const result = await fn([1, 2], { title: 'X', color: 'blue' });
-  assert.equal(result.groupId, 901);
-  assert.deepEqual(result.mergedTabIds, [1, 2]);
-  assert.equal(result.updated, false);
-  delete globalThis.muteChromeGroupEvents;
-  delete globalThis.groupTabsWithStaleRetry;
-  delete globalThis.chrome;
-});
-
-test('mergeTabsIntoChromeGroup resolves a function title from the merged ids (C2)', async () => {
-  // Count-based labels must use the ACTUAL merged ids — stale ids dropped by
-  // groupTabsWithStaleRetry would otherwise inflate the count in the title.
-  const fn = new Function(`${extractFn(runtimeJs, 'mergeTabsIntoChromeGroup')}\nreturn mergeTabsIntoChromeGroup;`)();
-  globalThis.muteChromeGroupEvents = () => {};
-  const updates = [];
-  globalThis.groupTabsWithStaleRetry = async () => ({ groupId: 902, mergedTabIds: [1, 3] });
-  globalThis.chrome = {
-    tabGroups: { update: async (groupId, props) => updates.push({ groupId, props }) },
-  };
-  const result = await fn([1, 2, 3], { title: (ids) => `Open tabs (${ids.length})`, color: 'blue' });
-  assert.equal(result.groupId, 902);
-  assert.deepEqual(result.mergedTabIds, [1, 3]);
-  // The title is derived from the 2 merged ids, not the 3 requested ones.
-  assert.deepEqual(updates, [{ groupId: 902, props: { title: 'Open tabs (2)', color: 'blue' } }]);
-  // A plain string title still works (backwards compatible).
-  const updates2 = [];
-  globalThis.chrome.tabGroups.update = async (groupId, props) => updates2.push({ groupId, props });
-  await fn([1], { title: 'Fixed', color: 'red' });
-  assert.deepEqual(updates2, [{ groupId: 902, props: { title: 'Fixed', color: 'red' } }]);
-  delete globalThis.muteChromeGroupEvents;
-  delete globalThis.groupTabsWithStaleRetry;
-  delete globalThis.chrome;
-});
-
 test('sleepTabsByIds classifies stale, active, failed and discarded tabs (C4)', async () => {
   const fn = new Function(`${extractFn(runtimeJs, 'sleepTabsByIds')}\nreturn sleepTabsByIds;`)();
   globalThis.chrome = {
@@ -365,34 +288,14 @@ test('multi-select mode: clicking a row toggles it instead of activating the tab
   assert.doesNotMatch(runtimeJs, /toggleGuardHit = Boolean\(key\)[\s\S]{0,2000}(Date\.now\(\) - pageChipLastKeydownAt > 120)/);
 });
 
-test('section header above all cards adds global close-duplicates and merge-all', () => {
+test('section header above all cards adds global close-duplicates action', () => {
   // buildOpenTabsSectionActions drives both render paths of the open-tabs
   // section header; close-duplicates appears only while some card-visible URL
   // is duplicated anywhere in the window (getRealTabs scope — internal pages
   // and the dashboard's own new-tab page never inflate the count).
   assert.match(runtimeJs, /function buildOpenTabsSectionActions\(\) \{[\s\S]{0,500}const counts = \{\};\s*for \(const tab of getRealTabs\(\)\) \{[\s\S]{0,200}const dupeUrls = Object\.entries\(counts\)\s*\.filter\(\(\[, c\]\) => c > 1\)/);
   assert.match(runtimeJs, /data-action="dedup-keep-one" data-dupe-urls="\$\{dupeUrlsEncoded\}"/);
-  assert.match(runtimeJs, /data-action="group-card-tabs" data-scope="all"/);
   assert.match(runtimeJs, /openTabsSectionCount\.innerHTML = buildOpenTabsSectionActions\(\);/);
-  // The all-scope branch collects every card's ordered unique tabs.
-  assert.match(runtimeJs, /const scope = actionEl\.dataset\.scope \|\| '';/);
-  assert.match(runtimeJs, /if \(scope === 'all'\) \{[\s\S]{0,300}for \(const g of domainGroups\) \{[\s\S]{0,200}getOrderedUniqueTabsForGroup\(g\)/);
-});
-
-test('merge-all is titled with its real merged tab count and retries once on stale ids', () => {
-  // The group title reflects what was ACTUALLY merged (scope="all" excludes
-  // pinned and non-restorable tabs), so the count is part of the label. The
-  // label is resolved from the merged ids AFTER the stale-retry, so a stale
-  // id dropped between render and click cannot inflate the title count.
-  assert.match(runtimeJs, /const label = scope === 'all'\s*\?\s*\(mergedIds\) => \(runtimeT \? runtimeT\('mergeAllGroupTitle', \{ count: mergedIds\.length \}\) : `Open tabs \(\$\{mergedIds\.length\}\)`\)/);
-  // chrome.tabs.group fails atomically on any invalid id; drop ids that no
-  // longer exist and retry once with the survivors, returning the actual
-  // merged ids for accurate counts/cleanup.
-  assert.match(runtimeJs, /async function groupTabsWithStaleRetry\(tabIds\) \{[\s\S]{0,200}const groupId = await chrome\.tabs\.group\(\{ tabIds: initialIds \}\);\s*return \{ groupId, mergedTabIds: initialIds \};\s*\} catch \(err\) \{[\s\S]{0,300}const liveIds = \[\];[\s\S]{0,200}try \{ await chrome\.tabs\.get\(id\); liveIds\.push\(id\); \} catch/);
-  assert.match(runtimeJs, /const \{ groupId, mergedTabIds \} = await groupTabsWithStaleRetry\(tabIds\);/);
-  const i18nJs = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
-  assert.match(i18nJs, /mergeAllGroupTitle: 'Open tabs \(\{count\}\)'/);
-  assert.match(i18nJs, /mergeAllGroupTitle: '打开的标签页 \(\{count\}\)'/);
 });
 
 test('every re-render re-syncs the batch bar so the header title stays consistent', () => {
@@ -400,13 +303,6 @@ test('every re-render re-syncs the batch bar so the header title stays consisten
   // re-runs syncPageChipBatchBar — a full refresh while rows are selected
   // restores the "N selected" title instead of leaving it on "Open tabs".
   assert.match(runtimeJs, /\/\/ Re-apply the selection highlight and prune ids whose rows are gone; this[\s\S]{0,400}refreshPageChipSelectionClasses\(\);/);
-});
-
-test('merge-all skips pinned tabs; the tab snapshot carries the pinned flag', () => {
-  // The section-header merge folds every card's tabs into one Chrome group
-  // but leaves pinned tabs outside it.
-  assert.match(runtimeJs, /if \(tab\?\.pinned\) continue;/);
-  assert.match(runtimeJs, /pinned:\s*Boolean\(t\.pinned\),/);
 });
 
 test('close-single-tab tolerates a tab that vanished before the click', () => {
@@ -429,150 +325,17 @@ test('the card-header actions wrapper left no orphaned .actions CSS rule', () =>
   assert.doesNotMatch(css, /\.actions\s*\{/);
 });
 
-test('user-created Chrome groups become first-class cards; their tabs leave domain grouping', () => {
-  // Tab snapshot carries native group membership + strip position.
-  assert.match(runtimeJs, /groupId:\s*Number\.isInteger\(t\.groupId\) && t\.groupId >= 0 \? t\.groupId : -1,/);
-  assert.match(runtimeJs, /index:\s*Number\.isInteger\(t\.index\) \? t\.index : 0,/);
-  // buildDomainGroups queries unmanaged groups regardless of the sync toggle
-  // (recognition is toggle-independent; the toggle only controls the push).
-  assert.match(runtimeJs, /let userChromeGroups = \[\];\s*if \(typeof queryUserChromeGroups === 'function'\) \{/);
-  assert.match(runtimeJs, /userChromeGroups = await queryUserChromeGroups\(windowId\);/);
-  assert.match(runtimeJs, /const chromeOwnedTabIds = new Set\(\(userChromeGroups \|\| \[\]\)\.flatMap\(g => g\.tabIds \|\| \[\]\)\);/);
-  // C7 fallback must exclude dashboard-managed mirror groups: only unmanaged
-  // native-group tabs are treated as user-owned, otherwise mirror tabs vanish.
-  assert.match(runtimeJs, /const managedChromeGroupIds = typeof getManagedChromeGroupIds === 'function'[\s\S]{0,200}getManagedChromeGroupIds\(\)[\s\S]{0,200}!managedChromeGroupIds\.has\(tab\.groupId\)/);
-  assert.match(runtimeJs, /if \(chromeOwnedTabIds\.has\(tab\.id\)\) continue;/);
-  // Chrome cards render first, in tab-strip order, with no toggle gate.
-  assert.match(runtimeJs, /const chromeCards = \(userChromeGroups \|\| \[\]\)\s*\.map\(group => \(\{/);
-  assert.match(runtimeJs, /domain: `\$\{CHROME_GROUP_PREFIX\}\$\{group\.id\}`,/);
-  assert.match(runtimeJs, /isChromeGroup: true,/);
-  assert.match(runtimeJs, /chromeGroupId: group\.id,/);
-  assert.match(runtimeJs, /if \(chromeCards\.length > 0\) \{\s*domainGroups = \[\.\.\.chromeCards, \.\.\.applyGroupOrder\(\[\.\.\.manualGroups, \.\.\.automaticGroups\], groupOrderState\)\];/);
-  // Native groups are recognized live; the import pipeline is retired. The
-  // function must ALWAYS return false — a conditional false (e.g. flag-gated)
-  // would re-enable the retired pipeline, so the unconditional form is the
-  // behavioral anchor.
-  assert.match(runtimeJs, /function shouldImportChromeGroupsIntoSessionState\(\) \{[\s\S]{0,400}return false;\s*\}/);
-  assert.doesNotMatch(runtimeJs, /function shouldImportChromeGroupsIntoSessionState\(\) \{[\s\S]{0,400}return true/);
-});
-
-test('dragging into a Chrome group card joins the native group; dragging out ungroups', () => {
-  // Target is a user Chrome group: join with that groupId, muted, and abort on
-  // failure instead of silently clearing session state (C1).
-  assert.match(runtimeJs, /if \(targetGroup\?\.isChromeGroup && targetGroup\.chromeGroupId != null\) \{[\s\S]{0,300}if \(typeof muteChromeGroupEvents === 'function'\) muteChromeGroupEvents\(\);[\s\S]{0,300}await groupTabsWithStaleRetryIntoGroup\(Number\(targetGroup\.chromeGroupId\), draggedTabIds\);/);
-  // Leaving a Chrome group card detaches the batch (domain/manual/new targets).
-  assert.match(runtimeJs, /if \(sourceGroups\.some\(group => group\?\.isChromeGroup\)\) \{[\s\S]{0,200}if \(typeof muteChromeGroupEvents === 'function'\) muteChromeGroupEvents\(\);[\s\S]{0,200}await ungroupTabsWithStaleRetry\(draggedTabIds\);/);
-  // New-group creation ungroups every moving tab that lives in a Chrome group.
-  assert.match(runtimeJs, /const chromeOwnedMovingTabIds = allMovingCollected\.tabIds\.filter\(id => \{[\s\S]{0,300}await ungroupTabsWithStaleRetry\(chromeOwnedMovingTabIds\);/);
-  // In-group reorder on a Chrome card reorders the native group's tabs.
-  assert.match(runtimeJs, /if \(sourceGroup\?\.isChromeGroup && sourceGroup\.chromeGroupId != null[\s\S]{0,200}await reorderGroupedTabs\(Number\(sourceGroup\.chromeGroupId\), orderIds\.map\(String\), windowId\);/);
-});
-
-test('reorderGroupedTabs normalizes string chip tokens to numeric tab ids', () => {
-  const syncJs = fs.readFileSync(path.join(__dirname, 'chrome-tab-groups-sync.js'), 'utf8');
-  assert.match(syncJs, /const desiredIds = desiredTabIds\s*\.map\(id => Number\(id\)\)\s*\.filter\(Number\.isFinite\);/);
-  assert.match(syncJs, /const desiredSet = new Set\(desiredIds\.map\(String\)\);/);
-  assert.match(syncJs, /\.filter\(tab => desiredSet\.has\(String\(tab\.id\)\)\)/);
-});
-
-test('card refresh is not gated by the import suppression window', () => {
-  // The subscription re-renders live cards unconditionally (pure read); the
-  // import schedule stays toggle- and suppression-gated.
-  assert.match(runtimeJs, /subscribeToChromeTabGroupChanges\(\(event = \{\}\) => \{/);
-  assert.match(runtimeJs, /if \(Date\.now\(\) >= \(window\.__suppressAutoRefreshUntil \|\| 0\)\) \{/);
-  assert.match(runtimeJs, /void renderDashboard\(\);/);
-  assert.match(runtimeJs, /if \(chromeTabGroupsEnabled && !isChromeTabGroupsImportSuppressed\(\)\) \{\s*scheduleChromeTabGroupsImport\(\);/);
-});
-
-test('a tab dragged into a native group outside the dashboard drops its manual assignment (C14)', () => {
-  // The subscription callback watches events carrying a tab/groupId and clears
-  // the manual session-group assignment for tabs that now belong to a native
-  // group, so the next render cannot show them in two cards. tabs.onAttached
-  // has no tab object, so the callback also resolves a raw tabId live.
-  assert.match(runtimeJs, /const eventTab = event\?\.tab;/);
-  assert.match(runtimeJs, /eventTab\?\.groupId \?\? event\?\.changeInfo\?\.groupId \?\? event\?\.attachInfo\?\.groupId \?\? -1/);
-  assert.match(runtimeJs, /const rawTabId = eventTab\?\.id != null \? Number\(eventTab\.id\) : \(event\?\.tabId != null \? Number\(event\.tabId\) : null\);/);
-  assert.match(runtimeJs, /const isAttachEvent = event\?\.source === 'tabs\.onAttached';/);
-  assert.match(runtimeJs, /const resolveCleanup = async \(tabId\) => \{/);
-  assert.match(runtimeJs, /const live = await chrome\.tabs\.get\(tabId\);/);
-  assert.match(runtimeJs, /if \(rawTabId != null && \(Number\(eventGroupId\) >= 0 \|\| isAttachEvent\)\) \{\s*void resolveCleanup\(rawTabId\);/);
-  assert.match(runtimeJs, /clearTabsFromSessionGroups\(sessionGroupsState, \[tabId\]\);/);
-  // C6: the cleanup does NOT write the raw nextState back in a .then — that
-  // would clobber saveSessionGroups' normalized assignment.
-  assert.match(runtimeJs, /void saveSessionGroups\(nextState\);/);
-  assert.doesNotMatch(runtimeJs, /void saveSessionGroups\(nextState\)\.then\(\(\) => \{\s*if \(sessionGroupsState\) sessionGroupsState = nextState;/);
-});
-
-test('cross-card drop into a Chrome group persists the FULL drop order (C7)', () => {
-  // After chrome.tabs.group, the native group is reordered to the complete
-  // panel order (existing rows + batch at the placeholder), not just the batch
-  // tail order; a stale windowId is never used.
-  assert.match(runtimeJs, /const firstWindowId = draggedTabIds\.length\s*\? \(await chrome\.tabs\.get\(draggedTabIds\[0\]\)\.catch\(\(\) => null\)\)\?\.windowId/);
-  assert.match(runtimeJs, /if \(firstWindowId != null && typeof reorderGroupedTabs === 'function'\) \{/);
-  assert.match(runtimeJs, /const fullTargetOrder = targetListEl\s*\?\s*buildCrossGroupTargetOrder\(targetListEl, movingChipIds\)\s*: \[\];/);
-  assert.match(runtimeJs, /const orderForNative = fullTargetOrder\.length\s*\?\s*fullTargetOrder\s*: draggedTabIds\.map\(String\);/);
-  assert.match(runtimeJs, /reorderGroupedTabs\(Number\(targetGroup\.chromeGroupId\), orderForNative\.map\(String\), Number\(firstWindowId\)\)/);
-});
-
 test('sleep/discard failures reset the refresh suppression window (C8)', () => {
   // Every path that raises __suppressAutoRefreshUntil must reset it before an
   // early return, or the next 2s of auto-refresh are silently dropped.
   const suppressSets = (runtimeJs.match(/window\.__suppressAutoRefreshUntil = Date\.now\(\) \+ 2000;/g) || []).length;
   const resets = (runtimeJs.match(/window\.__suppressAutoRefreshUntil = 0;/g) || []).length;
-  assert.ok(suppressSets >= 6, `expected >=6 suppress sets, got ${suppressSets}`);
-  assert.ok(resets >= 6, `expected >=6 resets, got ${resets}`);
+  assert.ok(suppressSets >= 4, `expected >=4 suppress sets, got ${suppressSets}`);
+  assert.ok(resets >= 4, `expected >=4 resets, got ${resets}`);
   // Failed single-tab discard resets.
   assert.match(runtimeJs, /if \(failed > 0 \|\| discarded === 0\) \{\s*window\.__suppressAutoRefreshUntil = 0;/);
   // Failed group/all sleep resets.
   assert.match(runtimeJs, /if \(discarded === 0\) \{\s*window\.__suppressAutoRefreshUntil = 0;/);
-  // Batch merge: group-creation failure, session-cleanup failure and the
-  // group-card/global merge paths all reset before returning (C2).
-  assert.match(runtimeJs, /catch \(err\) \{\s*window\.__suppressAutoRefreshUntil = 0;\s*showToast\(runtimeT \? runtimeT\('toastGroupCreateFailed'\)/);
-  assert.match(runtimeJs, /await finishBatchAction\(\{ clearSelection: true \}\);\s*showToast\(runtimeT \? runtimeT\('toastBatchMergeCleanupFailed'\)/);
-});
-
-test('chrome group cards survive a lagging tab snapshot with a placeholder row (C12)', () => {
-  // A tab id the openTabs snapshot has not materialized yet falls back to a
-  // minimal placeholder instead of emptying the whole card.
-  assert.match(runtimeJs, /const live = openTabs\.find\(t => Number\(t\.id\) === Number\(id\)\);/);
-  assert.match(runtimeJs, /return live \|\| \{ id: Number\(id\), url: '', title: '', windowId: Number\(group\.windowId\), groupId: Number\(group\.id\) \};/);
-});
-
-test('chrome group cards pass through custom hex colors and map named enum colors', () => {
-  // Chrome 132+ custom group colors come back as raw hex; named enum colors
-  // (including newer orange) map to dashboard accents. Anything unmatched
-  // falls back to the grey bar instead of an invalid CSS value.
-  assert.match(runtimeJs, /orange: '#d98a4b',/);
-  assert.match(runtimeJs, /CHROME_GROUP_COLOR_MAP\[group\.chromeGroupColor\] \|\| \(String\(group\.chromeGroupColor \|\| ''\)\.startsWith\('#'\) \? group\.chromeGroupColor : ''\)/);
-});
-
-test('merge-all skips user-created Chrome group cards', () => {
-  assert.match(runtimeJs, /if \(scope === 'all'\) \{[\s\S]{0,400}if \(g\.isChromeGroup\) continue;/);
-});
-
-test('renaming a Chrome group card renames the native Chrome group', () => {
-  assert.match(runtimeJs, /if \(group\.isChromeGroup && group\.chromeGroupId != null\) \{[\s\S]{0,200}await chrome\.tabGroups\.update\(Number\(group\.chromeGroupId\), \{ title: cleanName \}\)/);
-});
-
-test('chrome group cards tint their name and row drag handles with the native color', () => {
-  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
-  // No separate top bar: the group color lives on the card name and the tab
-  // rows' drag handles (hover/focus keep the same tint).
-  assert.doesNotMatch(css, /\.mission-card\.chrome-group-card::before/);
-  // The NAME uses the pure native group color so it visually matches the
-  // group chip in the browser tab strip; hover/focus feedback is an underline
-  // (keyboard focus stays visible without relying on color contrast). The
-  // drag handles keep the pure group color too.
-  assert.match(css, /\.mission-card\.chrome-group-card \.mission-name \{\s*color:\s*var\(--chrome-group-color, var\(--ink\)\);/);
-  assert.match(css, /\.mission-card\.chrome-group-card \.mission-rename-trigger:hover \.mission-name,[\s\S]{0,400}text-decoration:\s*underline;/);
-  assert.match(css, /\.mission-card\.chrome-group-card \.chip-reorder-handle \{\s*color:\s*var\(--chrome-group-color,/);
-  assert.match(css, /\.mission-card\.chrome-group-card \.chip-reorder-handle:hover,[\s\S]{0,300}color:\s*color-mix\(in srgb, var\(--chrome-group-color, var\(--ink\)\) 55%, var\(--ink\)\);/);
-  // The tint is exposed on the handle as a CSS variable (not an inline color)
-  // so the sheet's hover/focus rules can still recolor it.
-  assert.match(runtimeJs, /const chromeGroupColor = group\?\.isChromeGroup\s*\?[\s\S]{0,160}CHROME_GROUP_COLOR_MAP\[group\.chromeGroupColor\][\s\S]{0,80}startsWith\('#'\)/);
-  assert.match(runtimeJs, /class="drawer-reorder-handle chip-reorder-handle" type="button" data-chip-drag-handle="tab"[\s\S]{0,160}\$\{chromeGroupColor \? ` style="--chrome-group-color:\$\{chromeGroupColor\}"` : ''\}/);
-  assert.doesNotMatch(runtimeJs, /function darkenHexColor/);
-  assert.match(runtimeJs, /const CHROME_GROUP_COLOR_MAP = \{[\s\S]{0,300}cyan: '#5ba8b3',/);
 });
 
 test('an invalidated extension context recovers by reloading the page once', () => {
@@ -634,14 +397,13 @@ test('keyboard activation toggles selection; pointer clicks stay on the pointeru
   assert.match(runtimeJs, /if \(e\.detail === 0 && !\(draggedPageChipId && pageChipDragState\)\) \{/);
 });
 
-test('batch actions run in user order: clear, dedup, merge, sleep, save, close', () => {
+test('batch actions run in user order: clear, dedup, sleep, save, close', () => {
   // The bar renders left-to-right: clear selection, close selected
-  // duplicates, merge into Chrome group, sleep (conditional), save, close.
+  // duplicates, sleep (conditional), save, close.
   const barHtml = runtimeJs.match(/bar\.innerHTML = `([\s\S]*?)`;/)?.[1] || '';
   const order = [
     'clear-chip-selection',
     'batch-dedup-selection',
-    'batch-merge-chrome-group',
     'batch-discard-tabs',
     'batch-save-session',
     'batch-close-tabs',
@@ -657,7 +419,6 @@ test('batch actions run in user order: clear, dedup, merge, sleep, save, close',
   // section-header icon actions (aria-label + data-tooltip + inline SVG).
   assert.match(runtimeJs, /data-action="batch-close-tabs" aria-label="\$\{runtimeT \? runtimeT\('batchCloseTabs'\) : 'Close selected'\}" data-tooltip="\$\{runtimeT \? runtimeT\('batchCloseTabs'\) : 'Close selected'\}">\$\{ICONS\.close\}/);
   assert.match(runtimeJs, /data-action="batch-discard-tabs" aria-label="\$\{runtimeT \? runtimeT\('batchSleepTabs'\) : 'Sleep selected'\}" data-tooltip="\$\{runtimeT \? runtimeT\('batchSleepTabs'\) : 'Sleep selected'\}">\$\{ICONS\.moon\}/);
-  assert.match(runtimeJs, /data-action="batch-merge-chrome-group" aria-label="\$\{runtimeT \? runtimeT\('batchMergeChromeGroup'\) : 'Merge into Chrome group'\}" data-tooltip="\$\{runtimeT \? runtimeT\('batchMergeChromeGroup'\) : 'Merge into Chrome group'\}">\$\{ICONS\.mergeGroup\}/);
   assert.match(runtimeJs, /data-action="batch-dedup-selection" aria-label="\$\{runtimeT \? runtimeT\('batchCloseDuplicates'\) : 'Close selected duplicates'\}" data-tooltip="\$\{runtimeT \? runtimeT\('batchCloseDuplicates'\) : 'Close selected duplicates'\}">\$\{ICONS\.closeDuplicates\}/);
   assert.match(runtimeJs, /data-action="batch-save-session" aria-label="\$\{runtimeT \? runtimeT\('batchSaveSession'\) : 'Save session'\}" data-tooltip="\$\{runtimeT \? runtimeT\('batchSaveSession'\) : 'Save session'\}">\$\{ICONS\.archive\}/);
   assert.match(runtimeJs, /data-action="clear-chip-selection" aria-label="\$\{runtimeT \? runtimeT\('batchClearSelection'\) : 'Clear selection'\}" data-tooltip="\$\{runtimeT \? runtimeT\('batchClearSelection'\) : 'Clear selection'\}">\$\{ICONS\.deselect\}/);
@@ -688,52 +449,6 @@ test('batch dedup closes duplicates inside the selection only, keeping one per U
   assert.match(i18nJs, /toastBatchClosedDuplicates: '已关闭 \{count\} 个重复标签页'/);
   assert.match(i18nJs, /toastBatchNoDuplicates: 'No duplicate tabs in selection'/);
   assert.match(i18nJs, /toastBatchNoDuplicates: '所选标签页中没有重复'/);
-});
-
-test('batch merge folds the selection into one new Chrome tab group, muted', () => {
-  // The batch bar button maps to its own handler.
-  assert.match(runtimeJs, /if \(action === 'batch-merge-chrome-group'\) \{/);
-  // Pinned tabs stay outside the merged group; tabs already inside a Chrome
-  // group ARE merged (chrome.tabs.group moves them out of the source group).
-  assert.match(runtimeJs, /const pinnedIds = new Set\(\(openTabs \|\| \[\]\)\.filter\(t => t\?\.pinned\)\.map\(t => Number\(t\.id\)\)\);/);
-  assert.match(runtimeJs, /const tabIds = allSelected\.filter\(id => !pinnedIds\.has\(id\)\);/);
-  assert.doesNotMatch(runtimeJs, /const chromeGroupTabIds = new Set\(\);/);
-  assert.match(runtimeJs, /if \(!tabIds\.length\) \{\s*showToast\(runtimeT \? runtimeT\('toastBatchMergeNoEligible'\)[^\n]*;\s*return;\s*\}\s*beginBatchAction\(\);/);
-  assert.match(runtimeJs, /window\.__suppressAutoRefreshUntil = 0;\s*showToast\(runtimeT \? runtimeT\('toastGroupCreateFailed'\)/);
-  assert.match(runtimeJs, /if \(typeof muteChromeGroupEvents === 'function'\) muteChromeGroupEvents\(\);/);
-  assert.match(runtimeJs, /const \{ groupId, mergedTabIds \} = await groupTabsWithStaleRetry\(tabIds\);/);
-  // The name is resolved from the ACTUAL merged ids (stale ids dropped by the
-  // retry must not drive the group name).
-  assert.match(runtimeJs, /const title = \(mergedIds\) => buildBatchMergeGroupTitle\(mergedIds\);/);
-  assert.match(runtimeJs, /await chrome\.tabGroups\.update\(groupId, \{ title: label, color \}\)/);
-  // Merged groups rotate through the accent palette (starting past grey), so
-  // consecutive merges are visibly different colors instead of always grey.
-  assert.match(runtimeJs, /let chromeGroupMergeColorIndex = 1;/);
-  assert.match(runtimeJs, /runtimeAssignGroupColor\('all', chromeGroupMergeColorIndex\+\+\)/);
-  // Tabs leaving dashboard groups drop their manual assignments.
-  assert.match(runtimeJs, /clearTabsFromSessionGroups\(sessionGroupsState, mergedTabIds\);/);
-  assert.match(runtimeJs, /pruneSessionGroups\(nextState, getOpenTabIdsForSessionPruning\(\)\);/);
-  const i18nJs = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
-  assert.match(i18nJs, /batchMergeChromeGroup: 'Merge into Chrome group'/);
-  assert.match(i18nJs, /batchMergeChromeGroup: '合并为 Chrome 标签组'/);
-  assert.match(i18nJs, /batchMergeGroupTitle: 'Selected \(\{count\}\)'/);
-  assert.match(i18nJs, /batchMergeGroupTitle: '所选标签页 \(\{count\}\)'/);
-  assert.match(i18nJs, /toastBatchMergedChromeGroup: 'Merged \{count\} tabs into a Chrome tab group'/);
-  assert.match(i18nJs, /toastBatchMergedChromeGroup: '已将 \{count\} 个标签页合并为 Chrome 标签组'/);
-});
-
-test('batch merge names the group from the selected tabs content (domain heuristic)', () => {
-  // Chrome exposes no content-aware naming API (tabGroups only has
-  // create/get/move/query/update; the browser's AI Tab Organizer is UI-only),
-  // so the name is derived locally: most frequent domain wins, single-domain
-  // selections use the bare site name, mixed selections append the count;
-  // unresolvable URLs fall back to the first tab's title.
-  assert.match(runtimeJs, /function buildBatchMergeGroupTitle\(tabIds\) \{/);
-  assert.match(runtimeJs, /const rawUrl = String\(tab\?\.url \|\| ''\);/);
-  assert.match(runtimeJs, /new URL\(rawUrl\)\.hostname/);
-  assert.match(runtimeJs, /counts\.size === 1 \? label : `\$\{label\} ×\$\{topCount\}`/);
-  assert.match(runtimeJs, /friendlyDomain\(topDomain\)/);
-  assert.match(runtimeJs, /tabs\.find\(t => t\?\.title\)\?\.title/);
 });
 
 test('batch close never closes a window\'s last tab', () => {
@@ -801,19 +516,12 @@ test('sleeping a stale (ghost) chip re-renders instead of silently corrupting gr
 test('duplicate cleanup is one visible text button beside the group title', () => {
   assert.match(runtimeJs, /const dupeBadge = hasDupes\s+\? `<button class="duplicate-count-action" type="button" data-action="dedup-keep-one"/);
   assert.match(runtimeJs, /const dedupButton = '';/);
-  // The merge action is hidden on cards that already ARE a Chrome group.
-  assert.match(runtimeJs, /const mergeGroupButton = group\.isChromeGroup \? '' : `\s*<button class="group-action-icon" type="button" data-action="group-card-tabs" data-domain-id="\$\{stableId\}" aria-label="\$\{runtimeT \? runtimeT\('groupCardTabsLabel'\)/);
-  // The icon-only header controls keep merge before the optional sleep action.
-  assert.match(runtimeJs, /<div class="mission-actions">\s*\$\{dedupButton\}\s*\$\{mergeGroupButton\}\s*\$\{sleepControlEnabled && hasSleepableTabs \? `/);
-  // Chrome group cards carry their native group id and color for the bar.
-  assert.match(runtimeJs, /class="mission-card domain-card \$\{hasDupes \? 'has-amber-bar' : 'has-neutral-bar'\}\$\{group\.isChromeGroup \? ' chrome-group-card' : ''\}"[\s\S]{0,200}data-chrome-group-id="\$\{group\.chromeGroupId\}"[\s\S]{0,120}--chrome-group-color:\$\{chromeColor\}/);
+  assert.match(runtimeJs, /<div class="mission-actions">\s*\$\{dedupButton\}\s*\$\{sleepControlEnabled && hasSleepableTabs \? `/);
 });
 
-test('merge/duplicate actions reuse the icon-button style of sleep/save/close', () => {
+test('duplicate action reuses the icon-button style of sleep/save/close', () => {
   const helperJs = fs.readFileSync(path.join(__dirname, 'ui-helpers.js'), 'utf8');
-  assert.match(helperJs, /mergeGroup: `<svg[\s\S]*<\/svg>`/);
   assert.match(helperJs, /closeDuplicates: `<svg[\s\S]*<\/svg>`/);
-  assert.doesNotMatch(runtimeJs, /data-action="group-card-tabs"[\s\S]{0,120}class="action-btn"/);
 });
 
 test('the group sleep button hides when no tab in the card can be slept', () => {
@@ -952,118 +660,14 @@ test('keyboard expansion hands focus to the first revealed row', () => {
 
 // ---------------------------------------------------------------------------
 // Audit follow-up (2026-08): behavioral tests for the stale-retry helpers —
-// the retry contract (drop stale ids once, rethrow on total/no-stale failure)
-// is the core of the C1 failure-safe drag/merge paths.
 // ---------------------------------------------------------------------------
-
-test('groupTabsWithStaleRetry drops stale ids and retries once with the survivors (C2)', async () => {
-  const fn = new Function(`${extractFn(runtimeJs, 'groupTabsWithStaleRetry')}\nreturn groupTabsWithStaleRetry;`)();
-  const groupCalls = [];
-  globalThis.chrome = {
-    tabs: {
-      group: async (opts) => {
-        groupCalls.push(opts);
-        if (groupCalls.length === 1) throw new Error('invalid tab id');
-        return 901;
-      },
-      get: async (id) => {
-        if (Number(id) === 3) throw new Error('no tab with id 3');
-        return { id };
-      },
-    },
-  };
-  const result = await fn([1, 2, 3]);
-  assert.equal(result.groupId, 901);
-  assert.deepEqual(result.mergedTabIds, [1, 2]);
-  assert.deepEqual(groupCalls, [{ tabIds: [1, 2, 3] }, { tabIds: [1, 2] }]);
-  delete globalThis.chrome;
-});
-
-test('groupTabsWithStaleRetry rethrows when every id is stale (C2)', async () => {
-  const fn = new Function(`${extractFn(runtimeJs, 'groupTabsWithStaleRetry')}\nreturn groupTabsWithStaleRetry;`)();
-  globalThis.chrome = {
-    tabs: {
-      group: async () => { throw new Error('invalid tab id'); },
-      get: async () => { throw new Error('no tab'); },
-    },
-  };
-  await assert.rejects(() => fn([1, 2]), /invalid tab id/);
-  delete globalThis.chrome;
-});
-
-test('groupTabsWithStaleRetry rethrows when no id was stale (C2)', async () => {
-  // All ids are live but grouping still fails: the retry must NOT run (it
-  // would hide a real API failure behind a phantom stale-id retry).
-  const fn = new Function(`${extractFn(runtimeJs, 'groupTabsWithStaleRetry')}\nreturn groupTabsWithStaleRetry;`)();
-  const groupCalls = [];
-  globalThis.chrome = {
-    tabs: {
-      group: async (opts) => {
-        groupCalls.push(opts);
-        throw new Error('grouping denied');
-      },
-      get: async (id) => ({ id }),
-    },
-  };
-  await assert.rejects(() => fn([1, 2]), /grouping denied/);
-  assert.equal(groupCalls.length, 1);
-  delete globalThis.chrome;
-});
-
-test('groupTabsWithStaleRetryIntoGroup retries with live ids against the target group (C1)', async () => {
-  const fn = new Function(`${extractFn(runtimeJs, 'groupTabsWithStaleRetryIntoGroup')}\nreturn groupTabsWithStaleRetryIntoGroup;`)();
-  const groupCalls = [];
-  globalThis.chrome = {
-    tabs: {
-      group: async (opts) => {
-        groupCalls.push(opts);
-        if (groupCalls.length === 1) throw new Error('invalid tab id');
-        return 902;
-      },
-      get: async (id) => {
-        if (Number(id) === 2) throw new Error('no tab with id 2');
-        return { id };
-      },
-    },
-  };
-  const result = await fn(902, [1, 2, 3]);
-  assert.equal(result, 902);
-  assert.deepEqual(groupCalls, [
-    { groupId: 902, tabIds: [1, 2, 3] },
-    { groupId: 902, tabIds: [1, 3] },
-  ]);
-  delete globalThis.chrome;
-});
-
-test('ungroupTabsWithStaleRetry retries with live ids (C1)', async () => {
-  const fn = new Function(`${extractFn(runtimeJs, 'ungroupTabsWithStaleRetry')}\nreturn ungroupTabsWithStaleRetry;`)();
-  const ungroupCalls = [];
-  globalThis.chrome = {
-    tabs: {
-      ungroup: async (ids) => {
-        ungroupCalls.push(ids);
-        if (ungroupCalls.length === 1) throw new Error('invalid tab id');
-      },
-      get: async (id) => {
-        if (Number(id) === 2) throw new Error('no tab with id 2');
-        return { id };
-      },
-    },
-  };
-  await fn([1, 2, 3]);
-  assert.deepEqual(ungroupCalls, [[1, 2, 3], [1, 3]]);
-  delete globalThis.chrome;
-});
-
-// ---------------------------------------------------------------------------
-// Audit follow-up: defense-in-depth contracts and coverage gaps (C13/C16/C17/
-// C22 + dedup suppression ordering).
+// Audit follow-up: defense-in-depth contracts (C13/C22 + dedup suppression).
 // ---------------------------------------------------------------------------
 
 test('every batch handler is guarded by batchActionInFlight and resets it in finally (C22)', () => {
   // Per-handler: the guard sits right before the flag is raised and the body
   // is wrapped in try, so a double-click cannot start a second operation.
-  for (const action of ['batch-close-tabs', 'batch-discard-tabs', 'batch-dedup-selection', 'batch-merge-chrome-group']) {
+  for (const action of ['batch-close-tabs', 'batch-discard-tabs', 'batch-dedup-selection']) {
     assert.match(runtimeJs, new RegExp(
       `if \\(action === '${action}'\\) \\{[\\s\\S]{0,160}if \\(batchActionInFlight\\) return;[\\s\\S]{0,80}batchActionInFlight = true;[\\s\\S]{0,80}try \\{`
     ));
@@ -1076,7 +680,7 @@ test('every batch handler is guarded by batchActionInFlight and resets it in fin
 test('dedup-keep-one raises the refresh suppression only after the no-op checks', () => {
   // The suppression window must come after the empty checks: an early return
   // can never leak a 2s auto-refresh block.
-  assert.match(runtimeJs, /if \(chromeGroup \? chromeTabIds\.length === 0 : urls\.length === 0\) return;[\s\S]{0,80}window\.__suppressAutoRefreshUntil = Date\.now\(\) \+ 2000;/);
+  assert.match(runtimeJs, /if \(urls\.length === 0\) return;[\s\S]{0,80}window\.__suppressAutoRefreshUntil = Date\.now\(\) \+ 2000;/);
 });
 
 test('placeholder rows never render save/close controls and never count as duplicates (C13)', () => {
@@ -1085,29 +689,6 @@ test('placeholder rows never render save/close controls and never count as dupli
   // urlCounts skips rows without a URL so placeholder rows cannot look
   // duplicated against each other.
   assert.match(runtimeJs, /for \(const tab of tabs\) \{[\s\S]{0,80}if \(!tab\.url\) continue;[\s\S]{0,120}urlCounts\[tab\.url\]/);
-});
-
-test('turning the Chrome-group sync toggle off tears down managed mirrors (C16)', () => {
-  // syncChromeTabGroups sees cachedEnabled=false and calls removeAllChromeGroups.
-  assert.match(runtimeJs, /if \(!enable\) \{[\s\S]{0,120}await syncChromeTabGroupsWithoutImportEcho\(\);/);
-});
-
-test('the retired-import early return sits before the in-flight flag is raised (C17)', () => {
-  // The early return must sit before the in-flight flag is raised: the
-  // short-circuit cannot pay for fetch/load/storage work or leave the flag
-  // raised.
-  assert.match(runtimeJs, /if \(!shouldImportChromeGroupsIntoSessionState\(\)\) \{[\s\S]{0,80}disableChromeTabGroupsImportModeForLocalEdits\(\);\s*return;[\s\S]{0,200}chromeTabGroupsImportInFlight = true/);
-});
-
-test('chrome-group query failure gates the toast and the snapshot fallback (C6/C7)', () => {
-  // The "could not read Chrome tab groups" toast fires ONLY when the whole
-  // query failed (no groups came back); a single group's partial failure must
-  // not misreport the entire result as unavailable.
-  assert.match(runtimeJs, /if \(typeof getChromeGroupsLastError === 'function'[\s\S]{0,120}getChromeGroupsLastError\(\)[\s\S]{0,120}\(userChromeGroups \|\| \[\]\)\.length === 0\) \{/);
-  // The snapshot fallback is gated on the query failing: on a fully
-  // successful query a lagging snapshot must never hide tabs that already
-  // left a user group from every card.
-  assert.match(runtimeJs, /const chromeGroupsQueryFailed = typeof getChromeGroupsLastError === 'function' && Boolean\(getChromeGroupsLastError\(\)\);[\s\S]{0,60}if \(chromeGroupsQueryFailed\) \{/);
 });
 
 // ---------------------------------------------------------------------------
@@ -1628,27 +1209,22 @@ test('openSavedTabsInNewWindow returns background discard requests after creatin
   delete globalThis.chrome;
 });
 
-test('restoreSavedTabSession sleeps restored background tabs only after Chrome groups are restored', async () => {
+test('restoreSavedTabSession schedules background discards and saves manual groups', async () => {
   const fn = new Function(`
     const calls = [];
     const runtimeGetSavedTabSessions = async () => ([{
       id: 'session-1',
       tabs: [
-        { url: 'https://a.test', groupKey: '__chrome_group__:saved' },
-        { url: 'https://b.test', groupKey: '__chrome_group__:saved' },
-        { url: 'https://c.test', groupKey: '__chrome_group__:saved' },
+        { url: 'https://a.test' },
+        { url: 'https://b.test' },
+        { url: 'https://c.test' },
       ],
     }]);
     const runtimeGetSavedSessionRestoreMode = () => 'new-window';
-    const runtimeCreateRestoredSessionGroups = ({ restoredTabs }) => {
+    const runtimeCreateRestoredSessionGroups = () => {
       calls.push('plan');
       return {
         state: { groups: [], assignments: {} },
-        chromeGroupPlans: [{
-          title: 'Research',
-          color: 'blue',
-          tabIds: restoredTabs.map(tab => tab.id),
-        }],
       };
     };
     let sessionGroupsState = { groups: [], assignments: {} };
@@ -1657,11 +1233,8 @@ test('restoreSavedTabSession sleeps restored background tabs only after Chrome g
     async function closeDashboardAfterTabFocus(tabId) { calls.push('close-dashboard:' + tabId); }
     async function runWithSuppressedRefresh(task) { return task(); }
     function discardRestoredTabAfterCommit(tabId) { calls.push('discard:' + tabId); }
-    function muteChromeGroupEvents() {}
-    async function reorderGroupedTabs(groupId, tabIds) { calls.push('order:' + groupId + ':' + tabIds.join(',')); }
     ${extractFn(runtimeJs, 'openSavedTabsInNewWindow')}
     ${extractFn(runtimeJs, 'scheduleRestoredSessionBackgroundDiscards')}
-    ${extractFn(runtimeJs, 'restoreChromeGroupsForSession')}
     ${extractFn(runtimeJs, 'restoreSavedTabSession')}
     return { restoreSavedTabSession, calls };
   `)();
@@ -1677,16 +1250,6 @@ test('restoreSavedTabSession sleeps restored background tabs only after Chrome g
         active: !!opts.active,
         windowId: opts.windowId,
       }),
-      group: async opts => {
-        fn.calls.push('group:' + opts.tabIds.join(','));
-        return 910;
-      },
-    },
-    tabGroups: {
-      query: async () => [],
-      update: async (groupId, metadata) => {
-        fn.calls.push('metadata:' + groupId + ':' + metadata.title + ':' + metadata.color);
-      },
     },
   };
 
@@ -1696,9 +1259,6 @@ test('restoreSavedTabSession sleeps restored background tabs only after Chrome g
     assert.equal(result.restoredCount, 3);
     assert.deepEqual(fn.calls, [
       'plan',
-      'group:3001,3002,3003',
-      'metadata:910:Research:blue',
-      'order:910:3001,3002,3003',
       'discard:3001',
       'discard:3002',
       'discard:3003',
@@ -1895,53 +1455,6 @@ test('a finished error page is never treated as a committed navigation', async (
     assert.deepEqual(discarded, [73], 'the queued request discards once the real page commits');
     assert.equal(fn.queue.size, 0);
   } finally {
-    delete globalThis.chrome;
-  }
-});
-
-test('restoreChromeGroupsForSession reports a metadata half-success without abandoning the native group', async () => {
-  const fn = new Function(`${extractFn(runtimeJs, 'restoreChromeGroupsForSession')}\nreturn restoreChromeGroupsForSession;`)();
-  const reorderCalls = [];
-  const originalWarn = console.warn;
-  globalThis.muteChromeGroupEvents = () => {};
-  globalThis.reorderGroupedTabs = async (...args) => { reorderCalls.push(args); };
-  globalThis.chrome = {
-    tabs: {
-      group: async () => 811,
-    },
-    tabGroups: {
-      query: async () => [],
-      update: async () => { throw new Error('name/color denied'); },
-    },
-  };
-  console.warn = () => {};
-
-  try {
-    const result = await fn([
-      { title: 'Research', color: 'blue', tabIds: [31, 32] },
-    ], 9);
-
-    assert.deepEqual(result, {
-      attempted: 1,
-      restored: [{
-        groupId: 811,
-        title: 'Research',
-        tabIds: [31, 32],
-        metadataApplied: false,
-        orderApplied: true,
-      }],
-      failures: [{
-        stage: 'metadata',
-        groupId: 811,
-        title: 'Research',
-        tabIds: [31, 32],
-      }],
-    });
-    assert.deepEqual(reorderCalls, [[811, ['31', '32'], 9]], 'membership is retained and strip order is still attempted');
-  } finally {
-    console.warn = originalWarn;
-    delete globalThis.muteChromeGroupEvents;
-    delete globalThis.reorderGroupedTabs;
     delete globalThis.chrome;
   }
 });

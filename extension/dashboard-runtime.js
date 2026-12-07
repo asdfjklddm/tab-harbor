@@ -51,33 +51,8 @@ const {
 } = globalThis.TabOutDeferredTriggerPosition || {};
 
 const {
-  loadChromeTabGroupsSetting,
-  saveChromeTabGroupsSetting,
-  syncChromeTabGroups,
-  collapseChromeTabGroupsInWindow,
-  syncChromeTabGroupExpansionForTab,
-  isChromeTabGroupsEnabled,
-  populateChromeGroupMap,
-  queryExistingChromeGroups,
-  queryUserChromeGroups,
-  getManagedChromeGroupIds,
-  getChromeGroupsLastError,
-  reorderGroupedTabs,
-  muteChromeGroupEvents,
-  setImportMode,
-  subscribeToChromeTabGroupChanges,
-  assignGroupColor: runtimeAssignGroupColor,
-} = globalThis.TabOutChromeTabGroups || {};
-
-const {
   setImageFallbackAttributes: runtimeSetImageFallbackAttributes,
 } = globalThis;
-
-const {
-  EMPTY_META: runtimeEmptyChromeImportedMeta = { entries: [] },
-  normalizeChromeImportedGroupMeta,
-  reconcileChromeTabGroupImports,
-} = globalThis.TabOutChromeTabGroupImport || {};
 
 const {
   reorderSubsetByIds,
@@ -141,29 +116,10 @@ const pendingSleepTabReplacementFallbacks = new Map();
 let sleepTabReplacementFallbackCleanupTimer = null;
 let sessionGroupsState = normalizeSessionGroups ? normalizeSessionGroups() : { groups: [], assignments: {} };
 const MANUAL_GROUP_PREFIX = '__session_group__:';
-const CHROME_GROUP_PREFIX = '__chrome_group__:';
-// Chrome tab group color names → dashboard accent colors (used to tint the
-// card name and the tab rows' drag handles of user-created Chrome group cards).
-const CHROME_GROUP_COLOR_MAP = {
-  grey: '#8f9a9f',
-  blue: '#5b8def',
-  red: '#d98080',
-  yellow: '#d9b45b',
-  green: '#7ba05b',
-  pink: '#cf7a9e',
-  purple: '#9a7acf',
-  cyan: '#5ba8b3',
-  orange: '#d98a4b',
-};
 const PAGE_CHIP_DRAG_DEBUG = false;
 const PAGE_CHIP_EDGE_SCROLL_ZONE = 64;
 const PAGE_CHIP_EDGE_SCROLL_SPEED = 12;
-// Merged Chrome groups cycle through the accent palette instead of always
-// landing on the first color (grey). Starts past grey so the FIRST merge is
-// already visibly colored, then rotates through red/green/pink/...
-let chromeGroupMergeColorIndex = 1;
 const SESSION_GROUPS_KEY = 'sessionGroups';
-const IMPORTED_CHROME_GROUPS_KEY = 'importedChromeSessionGroups';
 let groupOrderState = normalizeGroupOrderState ? normalizeGroupOrderState() : { sessionOrder: [], pinnedOrder: [], pinEnabled: false };
 const GROUP_ORDER_KEY = 'groupOrder';
 let groupTabOrderState = {};
@@ -219,15 +175,8 @@ let tabSessionPickerState = {
   groups: [],
   savedSessions: [],
 };
-let chromeTabGroupsEnabled = false;
 let sleepControlEnabled = false;
-let importedChromeGroupMeta = normalizeChromeImportedGroupMeta
-  ? normalizeChromeImportedGroupMeta(runtimeEmptyChromeImportedMeta)
-  : { entries: [] };
-let chromeTabGroupsImportTimer = null;
-let chromeTabGroupsUnsubscribe = null;
-let chromeTabGroupsImportInFlight = false;
-let suppressChromeTabGroupsImportUntil = 0;
+let headerClockTimer = null;
 // Search-field suggestion panel state. openSuggestions tracks visibility;
 // suggestionHistoryCache debounces chrome.history lookups while the panel is
 // open so we never query on every keystroke.
@@ -256,9 +205,6 @@ let currentDashboardWindowId = null;
 let dashboardStartupTabChangeIgnoreUntil = 0;
 const ENTRY_ANIMATIONS_CLASS = 'entry-animations-enabled';
 let entryAnimationsTimer = null;
-const CHROME_TAB_GROUPS_DEBUG_KEY = 'chromeTabGroupsDebug';
-const HITOKOTO_CACHE_KEY = 'hitokotoCache';
-const HITOKOTO_CACHE_LIMIT = 5;
 
 function reorderVisibleItemsByIds(items, orderIds, includeItem) {
   if (reorderSubsetByIds) {
@@ -394,40 +340,7 @@ function reorderGroupTabsByStoredUrls(tabs, groupKey) {
 
 function getOrderedUniqueTabsForGroup(group) {
   const tabs = Array.isArray(group?.tabs) ? group.tabs : [];
-  // User-created Chrome group cards always follow the native strip order
-  // (tabs come from queryUserChromeGroups, already strip-ordered). Applying
-  // the dashboard's stored tab order would keep a stale snapshot after the
-  // user reorders the group in the browser (C22).
-  if (group?.isChromeGroup) return tabs.slice();
   return reorderGroupTabsByStoredUrls(tabs, group?.domain);
-}
-
-function getTabsOrderedForChromeSync(group) {
-  const tabs = Array.isArray(group?.tabs) ? group.tabs : [];
-  const orderIds = groupTabOrderState[String(group?.domain)] || [];
-  if (!orderIds.length) return tabs.slice();
-
-  const orderIndex = new Map(orderIds.map((id, index) => [String(id), index]));
-  return tabs
-    .map((tab, originalIndex) => ({
-      tab,
-      originalIndex,
-      order: (() => {
-        const match = getTabOrderTokens(tab)
-          .map(token => orderIndex.get(token))
-          .find(index => Number.isInteger(index));
-        return Number.isInteger(match) ? match : Number.MAX_SAFE_INTEGER;
-      })(),
-    }))
-    .sort((a, b) => a.order - b.order || a.originalIndex - b.originalIndex)
-    .map(entry => entry.tab);
-}
-
-function getChromeSyncGroups(groups = domainGroups) {
-  return (Array.isArray(groups) ? groups : []).map(group => ({
-    ...group,
-    tabs: getTabsOrderedForChromeSync(group),
-  }));
 }
 
 function isManualGroupKey(groupKey = '') {
@@ -502,11 +415,7 @@ async function submitGroupRenameEditor() {
   }
 
   try {
-    if (group.isChromeGroup && group.chromeGroupId != null) {
-      // Renaming a user-created Chrome group card renames the native group.
-      if (typeof muteChromeGroupEvents === 'function') muteChromeGroupEvents();
-      await chrome.tabGroups.update(Number(group.chromeGroupId), { title: cleanName });
-    } else if (manualGroupId) {
+    if (manualGroupId) {
       const nextState = renameSessionGroup(sessionGroupsState, manualGroupId, cleanName);
       await saveSessionGroups(nextState);
     } else {
@@ -836,91 +745,55 @@ function ensureManualDropGroup(state, targetGroupKey) {
 }
 
 /* ----------------------------------------------------------------
-   Hitokoto helper
+   Header greeting / clock / date display helpers
    ---------------------------------------------------------------- */
 
-async function fetchHitokoto(timeoutMs = 3000) {
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-    const response = await fetch('https://v1.hitokoto.cn/', { signal: controller.signal });
-    clearTimeout(timeoutId);
-    if (!response || !response.ok) return null;
-    const data = await response.json();
-    return data || null;
-  } catch (err) {
-    return null;
-  }
-}
+function syncHeaderInfoDisplay() {
+  const showGreeting = typeof themePreferences === 'undefined' || themePreferences.showGreeting !== false;
+  const showClock = typeof themePreferences === 'undefined' || themePreferences.showClock !== false;
+  const showDate = typeof themePreferences === 'undefined' || themePreferences.showDate !== false;
 
-function normalizeHitokotoEntry(data) {
-  if (!data || typeof data !== 'object') return null;
-  const hitokoto = String(data.hitokoto || '').trim();
-  if (!hitokoto) return null;
-  return {
-    hitokoto,
-    from_who: String(data.from_who || '').trim(),
-    from: String(data.from || '').trim(),
-  };
-}
+  const headerTitleRow = document.getElementById('headerTitleRow') || document.querySelector('.header-title-row');
+  const greetingEl = document.getElementById('greeting');
+  const clockEl = document.getElementById('clockDisplay');
+  const dateEl = document.getElementById('dateDisplay');
 
-function getHitokotoCache() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(HITOKOTO_CACHE_KEY) || '[]');
-    if (!Array.isArray(parsed)) return [];
-    return parsed.map(normalizeHitokotoEntry).filter(Boolean).slice(0, HITOKOTO_CACHE_LIMIT);
-  } catch (_err) {
-    return [];
-  }
-}
-
-function saveHitokotoCache(nextEntries) {
-  try {
-    const entries = Array.isArray(nextEntries) ? nextEntries : [];
-    localStorage.setItem(HITOKOTO_CACHE_KEY, JSON.stringify(entries.slice(0, HITOKOTO_CACHE_LIMIT)));
-  } catch (_err) {
-    // Cache writes are best-effort; the dashboard should stay usable without them.
-  }
-}
-
-function addHitokotoToCache(data) {
-  const entry = normalizeHitokotoEntry(data);
-  if (!entry) return null;
-  const existing = getHitokotoCache().filter(item => item.hitokoto !== entry.hitokoto);
-  saveHitokotoCache([entry, ...existing]);
-  return entry;
-}
-
-function setHitokotoContent(textEl, fromEl, data) {
-  const entry = normalizeHitokotoEntry(data);
-  if (!entry || !textEl || !fromEl) return false;
-  textEl.textContent = entry.hitokoto;
-  const from = [entry.from_who, entry.from].filter(Boolean).join(' · ');
-  fromEl.textContent = from ? ` — ${from}` : '';
-  return true;
-}
-
-function renderCachedHitokoto(textEl, fromEl) {
-  return setHitokotoContent(textEl, fromEl, getHitokotoCache()[0]);
-}
-
-function refreshHitokotoInBackground(textEl, fromEl) {
-  fetchHitokoto().then(data => {
-    if (typeof themePreferences !== 'undefined' && themePreferences.hitokotoEnabled === false) return;
-    const entry = addHitokotoToCache(data);
-    if (!entry) return;
-    if (setHitokotoContent(textEl, fromEl, entry)) {
-      const hitokotoEl = document.getElementById('hitokoto');
-      if (hitokotoEl) hitokotoEl.style.display = '';
+  if (greetingEl) {
+    greetingEl.hidden = !showGreeting;
+    if (showGreeting) {
+      const nextGreeting = getGreeting();
+      if (greetingEl.textContent !== nextGreeting) greetingEl.textContent = nextGreeting;
     }
-  }).catch(() => { /* silently fail */ });
+  }
+  if (clockEl) {
+    clockEl.hidden = !showClock;
+    if (showClock && typeof getTimeDisplay === 'function') {
+      const nextTime = getTimeDisplay();
+      if (clockEl.textContent !== nextTime) clockEl.textContent = nextTime;
+    }
+  }
+  if (dateEl) {
+    dateEl.hidden = !showDate;
+    if (showDate) {
+      const nextDate = getDateDisplay();
+      if (dateEl.textContent !== nextDate) dateEl.textContent = nextDate;
+    }
+  }
+  if (headerTitleRow) {
+    headerTitleRow.hidden = !(showGreeting || showClock || showDate);
+  }
 }
 
-function warmHitokotoCacheInBackground() {
-  fetchHitokoto().then(data => {
-    if (typeof themePreferences !== 'undefined' && themePreferences.hitokotoEnabled === false) return;
-    addHitokotoToCache(data);
-  }).catch(() => { /* silently fail */ });
+function startHeaderClockTicker() {
+  if (headerClockTimer) {
+    clearInterval(headerClockTimer);
+    headerClockTimer = null;
+  }
+  syncHeaderInfoDisplay();
+  headerClockTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    syncHeaderInfoDisplay();
+  }, 1000);
 }
 
 /**
@@ -1169,50 +1042,6 @@ async function saveSessionGroups(nextState) {
   });
 }
 
-async function loadImportedChromeGroupMeta() {
-  if (typeof normalizeChromeImportedGroupMeta !== 'function') {
-    importedChromeGroupMeta = { entries: [] };
-    return importedChromeGroupMeta;
-  }
-  const stored = await chrome.storage.local.get(IMPORTED_CHROME_GROUPS_KEY);
-  importedChromeGroupMeta = normalizeChromeImportedGroupMeta(stored[IMPORTED_CHROME_GROUPS_KEY]);
-  return importedChromeGroupMeta;
-}
-
-async function saveImportedChromeGroupMeta(nextMeta) {
-  if (typeof normalizeChromeImportedGroupMeta !== 'function') {
-    importedChromeGroupMeta = { entries: [] };
-    return importedChromeGroupMeta;
-  }
-  importedChromeGroupMeta = normalizeChromeImportedGroupMeta(nextMeta);
-  await chrome.storage.local.set({ [IMPORTED_CHROME_GROUPS_KEY]: importedChromeGroupMeta });
-  return importedChromeGroupMeta;
-}
-
-async function saveChromeTabGroupsDebug(snapshot) {
-  await chrome.storage.local.set({
-    [CHROME_TAB_GROUPS_DEBUG_KEY]: {
-      ...snapshot,
-      updatedAt: new Date().toISOString(),
-    },
-  });
-}
-
-function suppressChromeTabGroupsImport(durationMs = 1200) {
-  suppressChromeTabGroupsImportUntil = Math.max(
-    suppressChromeTabGroupsImportUntil,
-    Date.now() + Math.max(0, Number(durationMs) || 0)
-  );
-  if (chromeTabGroupsImportTimer) {
-    clearTimeout(chromeTabGroupsImportTimer);
-    chromeTabGroupsImportTimer = null;
-  }
-}
-
-function isChromeTabGroupsImportSuppressed() {
-  return Date.now() < suppressChromeTabGroupsImportUntil;
-}
-
 function disableEntryAnimations() {
   if (entryAnimationsTimer) {
     clearTimeout(entryAnimationsTimer);
@@ -1229,239 +1058,6 @@ function primeEntryAnimations(durationMs = 1200) {
     document.body.classList.remove(ENTRY_ANIMATIONS_CLASS);
     entryAnimationsTimer = null;
   }, Math.max(0, Number(durationMs) || 0));
-}
-
-async function syncChromeTabGroupsWithoutImportEcho() {
-  if (typeof syncChromeTabGroups !== 'function') return;
-  suppressChromeTabGroupsImport();
-  await syncChromeTabGroups(getChromeSyncGroups(domainGroups));
-}
-
-function disableChromeTabGroupsImportModeForLocalEdits() {
-  if (!chromeTabGroupsEnabled) return;
-  if (typeof setImportMode === 'function') setImportMode(false);
-}
-
-function shouldImportChromeGroupsIntoSessionState() {
-  // Retired: native Chrome groups are recognized live as first-class cards
-  // (queryUserChromeGroups) instead of being imported into session state,
-  // which would mark them managed and hide the cards. Keeping the function
-  // lets the toggle/refresh wiring short-circuit cleanly.
-  return false;
-}
-
-function ensureChromeTabGroupsSubscription() {
-  if (typeof subscribeToChromeTabGroupChanges !== 'function') {
-    if (chromeTabGroupsImportTimer) {
-      clearTimeout(chromeTabGroupsImportTimer);
-      chromeTabGroupsImportTimer = null;
-    }
-    if (chromeTabGroupsUnsubscribe) {
-      chromeTabGroupsUnsubscribe();
-      chromeTabGroupsUnsubscribe = null;
-    }
-    return;
-  }
-
-  if (chromeTabGroupsUnsubscribe) return;
-  chromeTabGroupsUnsubscribe = subscribeToChromeTabGroupChanges((event = {}) => {
-    // C14: a tab dragged into a native group OUTSIDE the dashboard (browser
-    // strip drag, another window's new-tab page, context menu) leaves a stale
-    // manual-group assignment behind. When the event carries a tab that now
-    // belongs to a native group, drop it from the manual session groups so the
-    // next render cannot show it in two cards.
-    const eventTab = event?.tab;
-    const eventGroupId = eventTab?.groupId ?? event?.changeInfo?.groupId ?? event?.attachInfo?.groupId ?? -1;
-    // tabs.onAttached carries tabId + attachInfo (no tab object and no
-    // groupId): resolve the raw id against the live tab once so cross-window
-    // attach-to-group is cleaned too. Guard the lookup for that event source
-    // explicitly — attachInfo has no groupId, so a groupId-only guard makes
-    // the whole path unreachable.
-    const rawTabId = eventTab?.id != null ? Number(eventTab.id) : (event?.tabId != null ? Number(event.tabId) : null);
-    const isAttachEvent = event?.source === 'tabs.onAttached';
-    const resolveCleanup = async (tabId) => {
-      if (tabId == null) return;
-      let liveGroupId = Number(eventGroupId);
-      if (eventTab?.id == null) {
-        try {
-          const live = await chrome.tabs.get(tabId);
-          liveGroupId = live?.groupId != null ? Number(live.groupId) : -1;
-        } catch { liveGroupId = -1; }
-      }
-      if (Number(liveGroupId) < 0) return;
-      const currentAssignment = sessionGroupsState?.assignments?.[String(tabId)];
-      if (!currentAssignment) return;
-      let nextState = clearTabsFromSessionGroups(sessionGroupsState, [tabId]);
-      nextState = pruneSessionGroups(nextState, getOpenTabIdsForSessionPruning());
-      // saveSessionGroups already normalizes and assigns sessionGroupsState;
-      // do NOT write the raw nextState back in a .then (it could clobber the
-      // normalized shape or a newer state under race).
-      void saveSessionGroups(nextState);
-    };
-    if (rawTabId != null && (Number(eventGroupId) >= 0 || isAttachEvent)) {
-      void resolveCleanup(rawTabId);
-    }
-
-    // Live card recognition is a pure read — never gate it on the push/import
-    // suppression windows (those exist to stop sync echo). Browser group
-    // changes re-render the cards even when the sync toggle is off.
-    if (Date.now() >= (window.__suppressAutoRefreshUntil || 0)) {
-      if (window.__chromeGroupCardRefreshTimer) clearTimeout(window.__chromeGroupCardRefreshTimer);
-      window.__chromeGroupCardRefreshTimer = setTimeout(() => {
-        window.__chromeGroupCardRefreshTimer = null;
-        void renderDashboard();
-      }, 200);
-    }
-    // Push/import side stays gated by the toggle and the echo windows.
-    if (chromeTabGroupsEnabled && !isChromeTabGroupsImportSuppressed()) {
-      scheduleChromeTabGroupsImport();
-    }
-  });
-}
-
-async function importChromeNativeGroupsIntoSessionGroups() {
-  if (!chromeTabGroupsEnabled ||
-      typeof reconcileChromeTabGroupImports !== 'function' ||
-      typeof queryExistingChromeGroups !== 'function') {
-    await saveChromeTabGroupsDebug({
-      stage: 'import-skipped',
-      enabled: chromeTabGroupsEnabled,
-      hasReconcile: typeof reconcileChromeTabGroupImports === 'function',
-      hasQuery: typeof queryExistingChromeGroups === 'function',
-    });
-    return 0;
-  }
-
-  const chromeGroups = await queryExistingChromeGroups();
-  const nativeGroups = [];
-
-  for (const chromeGroup of chromeGroups) {
-    const groupedTabs = await chrome.tabs.query({ groupId: chromeGroup.id }).catch(() => []);
-    const tabIds = groupedTabs.map(tab => tab.id).filter(tabId => tabId != null);
-    if (!tabIds.length) continue;
-    nativeGroups.push({
-      chromeGroupId: chromeGroup.id,
-      windowId: chromeGroup.windowId != null ? chromeGroup.windowId : (groupedTabs[0]?.windowId ?? 0),
-      title: chromeGroup.title || 'Group',
-      color: chromeGroup.color || 'grey',
-      tabIds,
-    });
-  }
-
-  const result = reconcileChromeTabGroupImports({
-    currentState: sessionGroupsState,
-    importedMeta: importedChromeGroupMeta,
-    nativeGroups,
-  });
-
-  await saveSessionGroups(result.state);
-  await saveImportedChromeGroupMeta(result.importedMeta);
-  if (typeof populateChromeGroupMap === 'function') {
-    await populateChromeGroupMap(result.mappings);
-  }
-  await saveChromeTabGroupsDebug({
-    stage: 'import-finished',
-    chromeGroupCount: chromeGroups.length,
-    importedNativeGroupCount: nativeGroups.length,
-    sessionGroupCount: result.state.groups.length,
-    assignmentCount: Object.keys(result.state.assignments).length,
-    importedMetaCount: result.importedMeta.entries.length,
-    chromeGroupTitles: chromeGroups.map(group => group?.title || '(untitled)'),
-    nativeGroups,
-  });
-  return nativeGroups.length;
-}
-
-function scheduleChromeTabGroupsImport() {
-  if (!chromeTabGroupsEnabled) return;
-  if (chromeTabGroupsImportTimer) clearTimeout(chromeTabGroupsImportTimer);
-  chromeTabGroupsImportTimer = setTimeout(async () => {
-    chromeTabGroupsImportTimer = null;
-    if (chromeTabGroupsImportInFlight) {
-      scheduleChromeTabGroupsImport();
-      return;
-    }
-
-    // The import pipeline is retired; do not pay for fetch/load/storage work
-    // on every Chrome group event just to discover that (C17).
-    if (!shouldImportChromeGroupsIntoSessionState()) {
-      disableChromeTabGroupsImportModeForLocalEdits();
-      return;
-    }
-
-    chromeTabGroupsImportInFlight = true;
-    try {
-      await fetchOpenTabs();
-      const realTabs = getRealTabs();
-      await loadSessionGroups(getOpenTabIdsForSessionPruning());
-      await loadImportedChromeGroupMeta();
-      if (!shouldImportChromeGroupsIntoSessionState()) {
-        disableChromeTabGroupsImportModeForLocalEdits();
-        return;
-      }
-      const importedCount = await importChromeNativeGroupsIntoSessionGroups();
-      if (typeof setImportMode === 'function') setImportMode(importedCount > 0);
-      disableChromeTabGroupsImportModeForLocalEdits();
-      window.__suppressAutoRefreshUntil = Date.now() + 2000;
-      await renderDashboard();
-      if (window.__tabRefreshTimeout) {
-        clearTimeout(window.__tabRefreshTimeout);
-        window.__tabRefreshTimeout = null;
-      }
-      window.__suppressAutoRefreshUntil = 0;
-    } finally {
-      chromeTabGroupsImportInFlight = false;
-    }
-  }, 120);
-}
-
-async function applyChromeTabGroupsToggle(nextEnabled) {
-  const enable = Boolean(nextEnabled);
-  await saveChromeTabGroupsSetting(enable);
-  chromeTabGroupsEnabled = enable;
-
-  await fetchOpenTabs();
-  const realTabs = getRealTabs();
-  await loadSessionGroups(getOpenTabIdsForSessionPruning());
-  await loadImportedChromeGroupMeta();
-
-  let importedCount = 0;
-  if (enable && shouldImportChromeGroupsIntoSessionState()) {
-    importedCount = await importChromeNativeGroupsIntoSessionGroups();
-  } else if (!enable && typeof reconcileChromeTabGroupImports === 'function') {
-    // The import pipeline is retired: importedChromeGroupMeta entries are
-    // historical records, and the session groups they point to are now
-    // ordinary manual groups the user may still be using. Turning the toggle
-    // off must not delete those groups — only clear the stale metadata.
-    const cleared = reconcileChromeTabGroupImports({
-      currentState: sessionGroupsState,
-      importedMeta: importedChromeGroupMeta,
-      nativeGroups: [],
-    });
-    await saveImportedChromeGroupMeta(cleared.importedMeta);
-  }
-
-  // When the user turns the Chrome-group sync toggle off, also tear down the
-  // dashboard-managed mirror groups instead of leaving them hidden and
-  // unmanageable (C16). syncChromeTabGroups sees cachedEnabled=false and calls
-  // removeAllChromeGroups().
-  if (!enable) {
-    await syncChromeTabGroupsWithoutImportEcho();
-  }
-
-  ensureChromeTabGroupsSubscription();
-  if (typeof setImportMode === 'function') setImportMode(importedCount > 0);
-  disableChromeTabGroupsImportModeForLocalEdits();
-  window.__suppressAutoRefreshUntil = Date.now() + 2000;
-  await renderDashboard();
-  if (window.__tabRefreshTimeout) {
-    clearTimeout(window.__tabRefreshTimeout);
-    window.__tabRefreshTimeout = null;
-  }
-  window.__suppressAutoRefreshUntil = 0;
-  showToast(enable
-    ? (runtimeT ? runtimeT('toastChromeTabGroupsOn') : 'Chrome tab groups on')
-    : (runtimeT ? runtimeT('toastChromeTabGroupsOff') : 'Chrome tab groups off'));
 }
 
 async function loadGroupOrder() {
@@ -1773,27 +1369,6 @@ async function closeSavedSessionSourceTabs(tabIds = []) {
     console.warn('[tab-harbor] Saved-session source tabs could not be closed:', error);
     return { closedCount: 0, closedTabIds: new Set(), closeError: true };
   }
-}
-
-async function mergeTabsIntoChromeGroup(tabIds, { title, color }) {
-  // The write is muted so the dashboard's own group event cannot echo.
-  if (typeof muteChromeGroupEvents === 'function') muteChromeGroupEvents();
-  const { groupId, mergedTabIds } = await groupTabsWithStaleRetry(tabIds);
-  // `title` may be a function (mergedIds) => label: count-based labels must
-  // use the ACTUAL merged ids — stale ids dropped by groupTabsWithStaleRetry
-  // would otherwise inflate the count in the group title.
-  const label = typeof title === 'function' ? title(mergedTabIds) : title;
-  // The group is already created at this point. A rename/color failure must
-  // not be reported as "could not create the group" — the caller needs to
-  // know the side effect happened so it can still clean up (C5).
-  let updated = true;
-  try {
-    await chrome.tabGroups.update(groupId, { title: label, color });
-  } catch (err) {
-    updated = false;
-    console.warn('[tab-harbor] mergeTabsIntoChromeGroup: group created but update failed:', err);
-  }
-  return { groupId, updated, mergedTabIds };
 }
 
 async function sleepTabsByIds(tabIds, { skipActive = true } = {}) {
@@ -2444,26 +2019,13 @@ async function restoreSavedTabSession(sessionId) {
       ? await openSavedTabsInCurrentWindow(session.tabs)
       : await openSavedTabsInNewWindow(session.tabs);
 
-    const { state: nextSessionGroups, chromeGroupPlans } = runtimeCreateRestoredSessionGroups({
+    const { state: nextSessionGroups } = runtimeCreateRestoredSessionGroups({
       existingState: sessionGroupsState,
       session,
       restoredTabs,
       now: new Date().toISOString(),
     });
-    let chromeGroupRestore = { attempted: 0, restored: [], failures: [] };
-    try {
-      // Re-create native Chrome groups that were saved with the session:
-      // fresh groups with the recorded title/color, tabs in the recorded
-      // order. The result records a partial native-group restore instead of
-      // hiding a group that was created successfully but could not be
-      // named/colored.
-      chromeGroupRestore = await restoreChromeGroupsForSession(chromeGroupPlans, windowId);
-    } finally {
-      // Restored background tabs transition to asleep only after native Chrome
-      // grouping/metadata/order has finished. That keeps Chrome's group APIs
-      // operating on live, just-created tabs instead of racing tab discard.
-      scheduleRestoredSessionBackgroundDiscards(backgroundTabDiscards);
-    }
+    scheduleRestoredSessionBackgroundDiscards(backgroundTabDiscards);
 
     await saveSessionGroups(nextSessionGroups);
     await renderDashboard();
@@ -2476,120 +2038,8 @@ async function restoreSavedTabSession(sessionId) {
     return {
       restoredCount: restoredTabs.length,
       windowId,
-      chromeGroupRestore,
     };
   });
-}
-
-/**
- * restoreChromeGroupsForSession(plans, windowId)
- *
- * Executes saved-session Chrome-group plans: creates a fresh native Chrome
- * group per plan (the recorded group id is session-local and cannot be
- * reused), restores its title/color and orders the tabs as recorded. A
- * same-title group already in the window gets a " (2)"/" (3)" suffix so the
- * restored group stays independent instead of merging. Writes are muted so
- * the dashboard's own group events cannot echo.
- */
-async function restoreChromeGroupsForSession(plans, windowId) {
-  const result = { attempted: 0, restored: [], failures: [] };
-  if (!Array.isArray(plans) || !plans.length) return result;
-  let existingTitles = new Set();
-  try {
-    // Same-title conflict check is scoped to the restore target window; let
-    // the API filter instead of pulling every window's groups.
-    const groups = windowId != null
-      ? await chrome.tabGroups.query({ windowId: Number(windowId) })
-      : await chrome.tabGroups.query({});
-    existingTitles = new Set(groups
-      .map(g => String(g.title || ''))
-      .filter(Boolean));
-  } catch { /* keep the empty set: creation still proceeds */ }
-
-  for (const plan of plans) {
-    const planTabIds = (Array.isArray(plan?.tabIds) ? plan.tabIds : [])
-      .map(Number)
-      .filter(Number.isFinite);
-    if (!planTabIds.length) continue;
-    result.attempted += 1;
-
-    let title = String(plan?.title || '').trim();
-    // Same-title group already in the window → independent group with a
-    // " (N)" suffix instead of merging into the existing one.
-    if (title && existingTitles.has(title)) {
-      let suffix = 2;
-      let candidate = `${title} (${suffix})`;
-      while (existingTitles.has(candidate)) {
-        suffix += 1;
-        candidate = `${title} (${suffix})`;
-      }
-      title = candidate;
-    }
-    if (title) existingTitles.add(title);
-
-    let groupId = null;
-    if (typeof muteChromeGroupEvents === 'function') muteChromeGroupEvents();
-    try {
-      // Chrome creates the new group in the CALLER's window by default, which
-      // would drag tabs created in the restore target window across windows
-      // (observed: new-window restore split the session across two windows,
-      // chrome-group tabs flashing into the dashboard window). Pinning the new
-      // group to the target window via createProperties.windowId keeps every
-      // restored tab in place — the group appears directly in the target
-      // window with no tab relocation.
-      const groupOptions = windowId != null
-        ? { tabIds: planTabIds, createProperties: { windowId: Number(windowId) } }
-        : { tabIds: planTabIds };
-      groupId = await chrome.tabs.group(groupOptions);
-      if (groupId == null) {
-        result.failures.push({ stage: 'create', title, tabIds: planTabIds });
-        console.warn('[tab-harbor] restoreChromeGroupsForSession: Chrome returned no group id');
-        continue;
-      }
-    } catch (err) {
-      result.failures.push({ stage: 'create', title, tabIds: planTabIds });
-      console.warn('[tab-harbor] restoreChromeGroupsForSession: group creation failed:', err);
-      continue;
-    }
-
-    const restored = {
-      groupId: Number(groupId),
-      title,
-      tabIds: planTabIds,
-      metadataApplied: false,
-      orderApplied: false,
-    };
-    result.restored.push(restored);
-    try {
-      await chrome.tabGroups.update(groupId, {
-        title,
-        color: String(plan?.color || 'grey'),
-      });
-      restored.metadataApplied = true;
-    } catch (err) {
-      // The native group and its membership now exist, so report that exact
-      // half-success to the caller rather than swallowing it as a generic
-      // console warning.
-      result.failures.push({ stage: 'metadata', groupId: Number(groupId), title, tabIds: planTabIds });
-      console.warn('[tab-harbor] restoreChromeGroupsForSession: group metadata update failed:', err);
-    }
-
-    // The tabs were created in recorded order; reorder the native group to
-    // match the saved in-group order exactly. Ordering is independent of the
-    // cosmetic metadata write, so still attempt it after a metadata failure.
-    if (typeof reorderGroupedTabs === 'function') {
-      try {
-        await reorderGroupedTabs(groupId, planTabIds.map(String), windowId);
-        restored.orderApplied = true;
-      } catch (err) {
-        result.failures.push({ stage: 'order', groupId: Number(groupId), title, tabIds: planTabIds });
-        console.warn('[tab-harbor] restoreChromeGroupsForSession: group ordering failed:', err);
-      }
-    } else {
-      restored.orderApplied = true;
-    }
-  }
-  return result;
 }
 
 async function removeOpenTabByIdOrUrl(tabId, tabUrl) {
@@ -3254,82 +2704,6 @@ async function moveDraggedPageChipToGroup(targetGroupKey, targetListEl = null) {
     tabIds: draggedTabIds.join(','),
   });
 
-  // Dropping into a user-created Chrome group card joins that native group —
-  // the tabs leave their previous dashboard/Chrome membership behind.
-  if (targetGroup?.isChromeGroup && targetGroup.chromeGroupId != null) {
-    if (typeof muteChromeGroupEvents === 'function') muteChromeGroupEvents();
-    // The native group write is the source of truth. If it fails (stale tab,
-    // pinned tab, deleted target group, API error), abort the move instead of
-    // silently clearing saved session assignments (C1).
-    try {
-      await groupTabsWithStaleRetryIntoGroup(Number(targetGroup.chromeGroupId), draggedTabIds);
-    } catch (err) {
-      console.warn('[tab-harbor] move-to-chrome-group: join failed:', err);
-      showToast(runtimeT ? runtimeT('toastGroupCreateFailed') : 'Could not join Chrome tab group');
-      return null;
-    }
-    // Persist the FULL drop order into the native group too:
-    // chrome.tabs.group appends the batch at the group tail, which would
-    // diverge from the panel order when the drop lands mid-card. Build the
-    // whole target order (existing rows + batch at the placeholder) and
-    // reorder the native group to match it, so the strip follows the cards.
-    try {
-      const firstWindowId = draggedTabIds.length
-        ? (await chrome.tabs.get(draggedTabIds[0]).catch(() => null))?.windowId
-        : null;
-      if (firstWindowId != null && typeof reorderGroupedTabs === 'function') {
-        const fullTargetOrder = targetListEl
-          ? buildCrossGroupTargetOrder(targetListEl, movingChipIds)
-          : [];
-        const orderForNative = fullTargetOrder.length
-          ? fullTargetOrder
-          : draggedTabIds.map(String);
-        await reorderGroupedTabs(Number(targetGroup.chromeGroupId), orderForNative.map(String), Number(firstWindowId));
-      }
-    } catch (err) {
-      // The join already succeeded; a reorder failure must not roll back the
-      // move or clear the session state. Keep it observable in the console.
-      console.warn('[tab-harbor] move-to-chrome-group: reorder failed:', err);
-    }
-    let nextState = clearTabsFromSessionGroups(sessionGroupsState, draggedTabIds);
-    nextState = pruneSessionGroups(nextState, getOpenTabIdsForSessionPruning());
-    try {
-      await saveSessionGroups(nextState);
-    } catch (err) {
-      console.warn('[tab-harbor] move-to-chrome-group: session cleanup failed:', err);
-      showToast(runtimeT ? runtimeT('toastBatchMergeCleanupFailed') : 'Merged tabs, but could not update saved groups');
-    }
-    logPageChipDragDebug('move-group-join-chrome', {
-      groupId: targetGroup.chromeGroupId,
-      tabCount: draggedTabIds.length,
-    });
-    return {
-      groupKey: targetGroupKey,
-      groupName: targetGroup.label || 'Group',
-      targetWasManualGroup: false,
-      sourceGroupKeys,
-    };
-  }
-
-  // Leaving a user-created Chrome group card (dropping into a domain/manual
-  // card or a new group) detaches the batch from its native group first.
-  const sourceGroups = sourceGroupKeys
-    .map(key => getDomainGroupByKey(key))
-    .filter(Boolean);
-  if (sourceGroups.some(group => group?.isChromeGroup)) {
-    if (typeof muteChromeGroupEvents === 'function') muteChromeGroupEvents();
-    try {
-      await ungroupTabsWithStaleRetry(draggedTabIds);
-    } catch (err) {
-      console.warn('[tab-harbor] move-to-group: ungroup failed:', err);
-      showToast(runtimeT ? runtimeT('toastGroupCreateFailed') : 'Could not leave Chrome tab group');
-      return null;
-    }
-    logPageChipDragDebug('move-group-ungroup-chrome', {
-      tabCount: draggedTabIds.length,
-    });
-  }
-
   let nextState = clearTabsFromSessionGroups(sessionGroupsState, draggedTabIds);
   const dropTarget = ensureManualDropGroup(nextState, targetGroupKey);
   nextState = reassignTabsToSessionGroup(dropTarget.nextState, draggedTabIds, dropTarget.groupId);
@@ -3342,7 +2716,7 @@ async function moveDraggedPageChipToGroup(targetGroupKey, targetListEl = null) {
     await saveSessionGroups(nextState);
   } catch (err) {
     console.warn('[tab-harbor] move-to-manual-group: session cleanup failed:', err);
-    showToast(runtimeT ? runtimeT('toastBatchMergeCleanupFailed') : 'Merged tabs, but could not update saved groups');
+    showToast(runtimeT ? runtimeT('toastCouldNotCreateGroup') : 'Could not update saved groups');
   }
   logPageChipDragDebug('move-group-end', {
     groupId: dropTarget.groupId,
@@ -3443,16 +2817,6 @@ async function finishPageChipDrag() {
             .filter(el => movingSet.has(String(el.dataset.chipSortId || '')));
           for (const el of movingEls) targetListEl.insertBefore(el, pageChipPlaceholderEl);
         }
-        // User-created Chrome group cards persist their in-group order to the
-        // native group too (syncChromeTabGroups skips them by design).
-        const sourceGroup = getDomainGroupByKey(sourceGroupKey);
-        if (sourceGroup?.isChromeGroup && sourceGroup.chromeGroupId != null
-            && typeof reorderGroupedTabs === 'function') {
-          const windowId = sourceGroup.tabs?.[0]?.windowId;
-          if (windowId != null) {
-            await reorderGroupedTabs(Number(sourceGroup.chromeGroupId), orderIds.map(String), windowId);
-          }
-        }
         // Defensive: the order was persisted from the placeholder position; if
         // the placeholder is somehow missing, fall back to a full re-render so
         // the DOM cannot diverge from the stored order.
@@ -3460,7 +2824,6 @@ async function finishPageChipDrag() {
       } else if (targetGroupKey) {
         const movedGroup = await moveDraggedPageChipToGroup(targetGroupKey, targetListEl);
         if (movedGroup) {
-          disableChromeTabGroupsImportModeForLocalEdits();
           changedGroupKeys.add(sourceGroupKey);
           for (const g of (movedGroup.sourceGroupKeys || [])) changedGroupKeys.add(g);
           changedGroupKeys.add(movedGroup.groupKey);
@@ -3476,29 +2839,8 @@ async function finishPageChipDrag() {
           clearPageChipSelection();
         }
       } else if (createNewGroup) {
-        // Leaving a user-created Chrome group card detaches the batch from its
-        // native group; the new manual group stays dashboard-internal.
-        // Ungroup EVERY moving tab that currently lives in a Chrome group, not
-        // just the anchor chip's source card (C23).
-        if (typeof muteChromeGroupEvents === 'function') muteChromeGroupEvents();
-        const allMovingCollected = collectMovingTabIds(getMovingPageChipIds(), '');
-        const chromeOwnedMovingTabIds = allMovingCollected.tabIds.filter(id => {
-          const tab = openTabs.find(t => Number(t.id) === Number(id));
-          return tab && Number.isInteger(tab.groupId) && tab.groupId >= 0;
-        });
-        if (chromeOwnedMovingTabIds.length) {
-          try {
-            await ungroupTabsWithStaleRetry(chromeOwnedMovingTabIds);
-          } catch (err) {
-            console.warn('[tab-harbor] create-new-group: ungroup failed:', err);
-            showToast(runtimeT ? runtimeT('toastGroupCreateFailed') : 'Could not leave Chrome tab group');
-            clearPageChipDragState({ removeNode: false });
-            return false;
-          }
-        }
         const createdGroup = await createSessionGroupFromDraggedPageChip();
         if (createdGroup) {
-          disableChromeTabGroupsImportModeForLocalEdits();
           changedGroupKeys.add(sourceGroupKey);
           for (const g of (createdGroup.sourceGroupKeys || [])) changedGroupKeys.add(g);
           const createdGroupKey = `${MANUAL_GROUP_PREFIX}${createdGroup.id}`;
@@ -3530,12 +2872,10 @@ async function finishPageChipDrag() {
       suppressPageChipClickUntil = Date.now() + 250;
       if (!requiresOpenTabsRebuild) {
         logPageChipDragDebug('finish-local-reorder-commit', { groupKey: sourceGroupKey });
-        await syncChromeTabGroupsWithoutImportEcho();
       } else {
         logPageChipDragDebug('finish-open-tabs-patch-begin', { moved, changedGroups: [...changedGroupKeys].join(',') });
         await renderOpenTabsLayout({
           rebuildGroups: true,
-          syncChrome: true,
           patchDom: true,
           changedGroupKeys: [...changedGroupKeys],
         });
@@ -3722,9 +3062,6 @@ async function focusTab(url, tabId = null) {
       if (targetTab?.id != null) {
         await chrome.tabs.update(targetTab.id, { active: true });
         await chrome.windows.update(targetTab.windowId, { focused: true });
-        if (typeof syncChromeTabGroupExpansionForTab === 'function') {
-          await syncChromeTabGroupExpansionForTab(targetTab);
-        }
         await closeDashboardAfterTabFocus(targetTab.id);
         return true;
       }
@@ -3753,9 +3090,6 @@ async function focusTab(url, tabId = null) {
   const match = matches.find(t => t.active) || matches[0];
   await chrome.tabs.update(match.id, { active: true });
   await chrome.windows.update(match.windowId, { focused: true });
-  if (typeof syncChromeTabGroupExpansionForTab === 'function') {
-    await syncChromeTabGroupExpansionForTab(match);
-  }
   await closeDashboardAfterTabFocus(match.id);
   return true;
 }
@@ -4172,9 +3506,6 @@ async function activateSearchSuggestion(row, { openInNewTab = false } = {}) {
         if (targetTab?.id != null) {
           await chrome.tabs.update(targetTab.id, { active: true });
           await chrome.windows.update(targetTab.windowId, { focused: true });
-          if (typeof syncChromeTabGroupExpansionForTab === 'function') {
-            await syncChromeTabGroupExpansionForTab(targetTab);
-          }
           return;
         }
       } catch { /* fall through to URL open */ }
@@ -4456,76 +3787,6 @@ function setupSearchSuggestions() {
 
 
 /**
- * groupTabsWithStaleRetry(tabIds)
- *
- * chrome.tabs.group fails atomically when any id is invalid (a tab closed or
- * was replaced between render and click). Drop ids that no longer exist —
- * verified with chrome.tabs.get — and retry once with the survivors; if that
- * still fails (or nothing was stale), rethrow so the caller can toast.
- * Returns { groupId, mergedTabIds } so callers can report/clean up using the
- * actual tabs that were grouped, not the pre-retry list.
- */
-async function groupTabsWithStaleRetry(tabIds) {
-  const initialIds = (tabIds || []).map(Number).filter(Number.isFinite);
-  try {
-    const groupId = await chrome.tabs.group({ tabIds: initialIds });
-    return { groupId, mergedTabIds: initialIds };
-  } catch (err) {
-    const liveIds = [];
-    for (const id of initialIds) {
-      try { await chrome.tabs.get(id); liveIds.push(id); } catch { /* stale */ }
-    }
-    if (liveIds.length === 0 || liveIds.length === initialIds.length) throw err;
-    const groupId = await chrome.tabs.group({ tabIds: liveIds });
-    return { groupId, mergedTabIds: liveIds };
-  }
-}
-
-/**
- * groupTabsWithStaleRetryIntoGroup(groupId, tabIds)
- *
- * Same stale-retry contract as groupTabsWithStaleRetry, but joins an existing
- * Chrome tab group instead of creating a new one. Used by drag-into-Chrome-group
- * so a single closed tab cannot silently abort the whole move while still
- * surfacing real API failures (e.g. pinned tabs).
- */
-async function groupTabsWithStaleRetryIntoGroup(groupId, tabIds) {
-  const initialIds = (tabIds || []).map(Number).filter(Number.isFinite);
-  try {
-    return await chrome.tabs.group({ groupId, tabIds: initialIds });
-  } catch (err) {
-    const liveIds = [];
-    for (const id of initialIds) {
-      try { await chrome.tabs.get(id); liveIds.push(id); } catch { /* stale */ }
-    }
-    if (liveIds.length === 0 || liveIds.length === initialIds.length) throw err;
-    return chrome.tabs.group({ groupId, tabIds: liveIds });
-  }
-}
-
-/**
- * ungroupTabsWithStaleRetry(tabIds)
- *
- * Retry ungroup with only live tab ids when the first atomic call fails. If no
- * ids survive or none were stale, rethrow so callers can show a failure instead
- * of silently writing local state that contradicts the browser.
- */
-async function ungroupTabsWithStaleRetry(tabIds) {
-  const initialIds = (tabIds || []).map(Number).filter(Number.isFinite);
-  if (!initialIds.length) return;
-  try {
-    return await chrome.tabs.ungroup(initialIds);
-  } catch (err) {
-    const liveIds = [];
-    for (const id of initialIds) {
-      try { await chrome.tabs.get(id); liveIds.push(id); } catch { /* stale */ }
-    }
-    if (liveIds.length === 0 || liveIds.length === initialIds.length) throw err;
-    return chrome.tabs.ungroup(liveIds);
-  }
-}
-
-/**
  * closeTabOutDupes()
  *
  * Closes all duplicate Tab Harbor new-tab pages except the current one.
@@ -4800,7 +4061,7 @@ function buildPageChipHtml(tab, group, urlCounts = {}, collapsed = false) {
   // controls (sleep) or an empty accessible name (C16).
   const isPlaceholder = !tab.url && !tab.title && tab.id != null;
   let label = isPlaceholder
-    ? (runtimeT ? runtimeT('chromeGroupPlaceholder') : 'Loading…')
+    ? 'Loading…'
     : cleanTitle(smartTitle(stripTitleNoise(tab.title || ''), tab.url), group?.domain || '');
   // For localhost tabs, prepend port number so you can tell projects apart
   if (!isPlaceholder) {
@@ -4823,14 +4084,8 @@ function buildPageChipHtml(tab, group, urlCounts = {}, collapsed = false) {
   const fallbackUrl = iconData.sources[1] || '';
   const fallbackLabel = runtimeGetFallbackLabel(label, iconData.hostname);
   const safeFallbackUrl = runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(fallbackUrl) : fallbackUrl.replace(/"/g, '&quot;');
-  // Chrome group cards tint their row drag handles with the native group
-  // color. The tint is exposed as a CSS variable (not an inline color) so the
-  // sheet's hover/focus rules can still recolor the handle (C29).
-  const chromeGroupColor = group?.isChromeGroup
-    ? (CHROME_GROUP_COLOR_MAP[group.chromeGroupColor] || (String(group.chromeGroupColor || '').startsWith('#') ? group.chromeGroupColor : ''))
-    : '';
   return `<div class="page-chip clickable${chipClass}" data-action="focus-tab" data-tab-id="${tab.id}" data-tab-url="${safeUrl}" data-chip-sort-id="${safeSortId}" data-chip-group-id="${safeGroupId}" aria-label="${safeTitle}">
-      <button class="drawer-reorder-handle chip-reorder-handle" type="button" data-chip-drag-handle="tab" aria-pressed="${isSelected ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('dragReorderTabSelect') : 'Drag to reorder; Enter or Space to select'}"${chromeGroupColor ? ` style="--chrome-group-color:${chromeGroupColor}"` : ''}>
+      <button class="drawer-reorder-handle chip-reorder-handle" type="button" data-chip-drag-handle="tab" aria-pressed="${isSelected ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('dragReorderTabSelect') : 'Drag to reorder; Enter or Space to select'}">
         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8 6h.01M8 12h.01M8 18h.01M16 6h.01M16 12h.01M16 18h.01" /></svg>
       </button>
       ${faviconUrl ? `<img class="chip-favicon" src="${faviconUrl}" alt="" data-fallback-src="${safeFallbackUrl}" data-fallback-srcset="${runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(JSON.stringify(iconData.sources.slice(2))) : JSON.stringify(iconData.sources.slice(2)).replace(/"/g, '&quot;')}">` : ''}
@@ -4927,27 +4182,14 @@ function renderDomainCard(group) {
         ${ICONS.close}
       </button>`;
 
-  // Header actions, left to right: close duplicates, merge into a Chrome
-  // group, sleep all in group, save session, close group. All are icon
-  // buttons in the same quiet header style (30×30, muted → ink on hover).
-  // A card that IS a Chrome group has no "merge into Chrome group" action.
-  const mergeGroupButton = group.isChromeGroup ? '' : `
-    <button class="group-action-icon" type="button" data-action="group-card-tabs" data-domain-id="${stableId}" aria-label="${runtimeT ? runtimeT('groupCardTabsLabel') : 'Merge into Chrome group'}" data-tooltip="${runtimeT ? runtimeT('groupCardTabsLabel') : 'Merge into Chrome group'}">
-      ${ICONS.mergeGroup}
-    </button>`;
+  // Header actions, left to right: sleep all in group, save session, close group.
   // Duplicate cleanup is the single visible text action beside the group
   // title. Keep the action out of the icon-only header controls so the count
   // and consequence are clear without relying on a tooltip.
   const dedupButton = '';
 
-  // Chrome tab group colors: named enum colors map to dashboard accents, and
-  // Chrome 132+ custom colors come back as raw hex (#rrggbb) — pass those
-  // through unchanged so user group cards always wear their real color.
-  const chromeColor = group.isChromeGroup
-    ? (CHROME_GROUP_COLOR_MAP[group.chromeGroupColor] || (String(group.chromeGroupColor || '').startsWith('#') ? group.chromeGroupColor : ''))
-    : '';
   return `
-    <div class="mission-card domain-card ${hasDupes ? 'has-amber-bar' : 'has-neutral-bar'}${group.isChromeGroup ? ' chrome-group-card' : ''}" data-domain-id="${stableId}" data-group-id="${group.domain}"${group.chromeGroupId != null ? ` data-chrome-group-id="${group.chromeGroupId}"` : ''}${chromeColor ? ` style="--chrome-group-color:${chromeColor}"` : ''}>
+    <div class="mission-card domain-card ${hasDupes ? 'has-amber-bar' : 'has-neutral-bar'}" data-domain-id="${stableId}" data-group-id="${group.domain}">
       <div class="status-bar"></div>
       <div class="mission-content">
         <div class="mission-top">
@@ -4967,7 +4209,6 @@ function renderDomainCard(group) {
           </div>
           <div class="mission-actions">
             ${dedupButton}
-            ${mergeGroupButton}
             ${sleepControlEnabled && hasSleepableTabs ? `
             <button class="group-action-icon" type="button" data-action="sleep-domain-tabs" data-domain-id="${stableId}" aria-label="${runtimeT ? runtimeT('sleepAllTabsButton') : 'Sleep all tabs in group'}" data-tooltip="${runtimeT ? runtimeT('sleepAllTabsButton') : 'Sleep all tabs in group'}">
               ${ICONS.moon}
@@ -5064,8 +4305,11 @@ function renderWorkspaceThemeTools() {
       </button>
       <div class="theme-menu" id="themeMenuPanel" hidden role="dialog" aria-label="${runtimeT ? runtimeT('deskSettingsPanel') : 'Desk settings panel'}">
         <div class="theme-menu-tabs" role="tablist" aria-label="${runtimeT ? runtimeT('deskSettingsPanel') : 'Desk settings panel'}">
-          <button class="theme-menu-tab" id="themeMenuAppearanceTab" type="button" role="tab" data-action="select-theme-menu-tab" data-theme-menu-tab="appearance" aria-controls="themeMenuAppearancePanel" aria-selected="true">${runtimeT ? runtimeT('settingsTabAppearance') : 'Appearance'}</button>
-          <button class="theme-menu-tab" id="themeMenuFeaturesTab" type="button" role="tab" data-action="select-theme-menu-tab" data-theme-menu-tab="features" aria-controls="themeMenuFeaturesPanel" aria-selected="false">${runtimeT ? runtimeT('settingsTabFeatures') : 'Features'}</button>
+          <button class="theme-menu-tab" id="themeMenuAppearanceTab" type="button" role="tab" data-action="select-theme-menu-tab" data-theme-menu-tab="appearance" aria-controls="themeMenuAppearancePanel" aria-selected="true" tabindex="0">${runtimeT ? runtimeT('settingsTabAppearance') : 'Theme'}</button>
+          <button class="theme-menu-tab" id="themeMenuWallpaperTab" type="button" role="tab" data-action="select-theme-menu-tab" data-theme-menu-tab="wallpaper" aria-controls="themeMenuWallpaperPanel" aria-selected="false" tabindex="-1">${runtimeT ? runtimeT('settingsTabWallpaper') : 'Backdrop'}</button>
+          <button class="theme-menu-tab" id="themeMenuLayoutTab" type="button" role="tab" data-action="select-theme-menu-tab" data-theme-menu-tab="layout" aria-controls="themeMenuLayoutPanel" aria-selected="false" tabindex="-1">${runtimeT ? runtimeT('settingsTabLayout') : 'Layout'}</button>
+          <button class="theme-menu-tab" id="themeMenuFeaturesTab" type="button" role="tab" data-action="select-theme-menu-tab" data-theme-menu-tab="features" aria-controls="themeMenuFeaturesPanel" aria-selected="false" tabindex="-1">${runtimeT ? runtimeT('settingsTabFeatures') : 'Features'}</button>
+          <button class="theme-menu-tab" id="themeMenuGeneralTab" type="button" role="tab" data-action="select-theme-menu-tab" data-theme-menu-tab="general" aria-controls="themeMenuGeneralPanel" aria-selected="false" tabindex="-1">${runtimeT ? runtimeT('settingsTabGeneral') : 'General'}</button>
         </div>
         <div class="theme-menu-panel" id="themeMenuAppearancePanel" role="tabpanel" aria-labelledby="themeMenuAppearanceTab" data-theme-menu-panel="appearance">
           <div class="theme-menu-section">
@@ -5131,6 +4375,24 @@ function renderWorkspaceThemeTools() {
             </div>
           </div>
           <div class="theme-menu-section">
+            <div class="theme-menu-row theme-menu-row-inline-range">
+              <div class="theme-menu-label">${runtimeT ? runtimeT('surfaceDepth') : 'Surface depth'}</div>
+              <input
+                class="theme-range"
+                id="themeTransparencyRange"
+                type="range"
+                aria-label="${runtimeT ? runtimeT('surfaceDepth') : 'Surface depth'}"
+                min="2"
+                max="60"
+                step="1"
+                value="14"
+              >
+              <div class="theme-range-value" id="themeTransparencyValue">14%</div>
+            </div>
+          </div>
+        </div>
+        <div class="theme-menu-panel" id="themeMenuWallpaperPanel" role="tabpanel" aria-labelledby="themeMenuWallpaperTab" data-theme-menu-panel="wallpaper" hidden>
+          <div class="theme-menu-section">
             <div class="theme-menu-row theme-menu-row-inline-choices">
               <div class="theme-menu-label">${runtimeT ? runtimeT('backgroundTypeLabel') : 'Backdrop'}</div>
               <div class="theme-mode-options" role="group" aria-label="${runtimeT ? runtimeT('backgroundTypeLabel') : 'Backdrop'}">
@@ -5138,13 +4400,6 @@ function renderWorkspaceThemeTools() {
                 <button class="theme-mode-option ${activeBackgroundType === 'image' ? 'is-active' : ''}" type="button" data-action="select-background-type" data-background-type="image" aria-pressed="${activeBackgroundType === 'image'}">${runtimeT ? runtimeT('backgroundTypeImage') : 'Image'}</button>
                 <button class="theme-mode-option ${activeBackgroundType === 'video' ? 'is-active' : ''}" type="button" data-action="select-background-type" data-background-type="video" aria-pressed="${activeBackgroundType === 'video'}">${runtimeT ? runtimeT('backgroundTypeVideo') : 'Video'}</button>
               </div>
-            </div>
-          </div>
-          <div class="theme-menu-section">
-            <div class="theme-menu-row theme-menu-row-inline-range">
-              <label class="theme-menu-label" for="themeWallpaperOverlayRange">${runtimeT ? runtimeT('wallpaperOverlayLabel') : 'Wallpaper overlay'}</label>
-              <input class="theme-range" id="themeWallpaperOverlayRange" type="range" min="0" max="100" step="1" value="${wallpaperPrefs.wallpaperOverlay}">
-              <div class="theme-range-value" id="themeWallpaperOverlayValue">${wallpaperPrefs.wallpaperOverlay}%</div>
             </div>
           </div>
           <div class="theme-menu-section" data-wallpaper-when="image"${activeBackgroundType === 'image' ? '' : ' style="display:none"'}>
@@ -5166,30 +4421,63 @@ function renderWorkspaceThemeTools() {
             ${videoMetaText ? `<div class="theme-menu-label theme-menu-hint">${runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(videoMetaText) : videoMetaText}</div>` : ''}
           </div>
           <div class="theme-menu-section">
-            <div class="theme-menu-row theme-menu-row-inline-choices">
-              <div class="theme-menu-label">${runtimeT ? runtimeT('languageLabel') : 'Language'}</div>
-              <div class="theme-language-options" role="group" aria-label="${runtimeT ? runtimeT('languageLabel') : 'Language'}">
-                <button class="theme-language-option ${languagePreference === 'auto' ? 'is-active' : ''}" type="button" data-action="select-language" data-language="auto" aria-pressed="${languagePreference === 'auto'}">${runtimeT ? runtimeT('languageAuto') : 'Auto'}</button>
-                <button class="theme-language-option ${languagePreference === 'en' ? 'is-active' : ''}" type="button" data-action="select-language" data-language="en" aria-pressed="${languagePreference === 'en'}">${runtimeT ? runtimeT('languageEnglish') : 'English'}</button>
-                <button class="theme-language-option ${languagePreference === 'zh-CN' ? 'is-active' : ''}" type="button" data-action="select-language" data-language="zh-CN" aria-pressed="${languagePreference === 'zh-CN'}">${runtimeT ? runtimeT('languageChinese') : 'Chinese'}</button>
+            <div class="theme-menu-row theme-menu-row-inline-range">
+              <label class="theme-menu-label" for="themeWallpaperOverlayRange">${runtimeT ? runtimeT('wallpaperOverlayLabel') : 'Wallpaper overlay'}</label>
+              <input class="theme-range" id="themeWallpaperOverlayRange" type="range" min="0" max="100" step="1" value="${wallpaperPrefs.wallpaperOverlay}">
+              <div class="theme-range-value" id="themeWallpaperOverlayValue">${wallpaperPrefs.wallpaperOverlay}%</div>
+            </div>
+          </div>
+        </div>
+        <div class="theme-menu-panel" id="themeMenuLayoutPanel" role="tabpanel" aria-labelledby="themeMenuLayoutTab" data-theme-menu-panel="layout" hidden>
+          <div class="theme-menu-section">
+            <div class="theme-menu-label">${runtimeT ? runtimeT('headerDisplaySectionLabel') : 'Header display'}</div>
+            <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
+              <button class="theme-toggle-switch ${(typeof themePreferences === 'undefined' || themePreferences.showGreeting !== false) ? 'is-active' : ''}" type="button" data-action="toggle-show-greeting" aria-pressed="${(typeof themePreferences === 'undefined' || themePreferences.showGreeting !== false) ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('showGreetingLabel') : 'Show greeting'}"></button>
+              <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('showGreetingLabel') : 'Show greeting'}</span>
+            </label>
+            <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
+              <button class="theme-toggle-switch ${(typeof themePreferences === 'undefined' || themePreferences.showClock !== false) ? 'is-active' : ''}" type="button" data-action="toggle-show-clock" aria-pressed="${(typeof themePreferences === 'undefined' || themePreferences.showClock !== false) ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('showClockLabel') : 'Show time'}"></button>
+              <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('showClockLabel') : 'Show time'}</span>
+            </label>
+            <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
+              <button class="theme-toggle-switch ${(typeof themePreferences === 'undefined' || themePreferences.showDate !== false) ? 'is-active' : ''}" type="button" data-action="toggle-show-date" aria-pressed="${(typeof themePreferences === 'undefined' || themePreferences.showDate !== false) ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('showDateLabel') : 'Show date'}"></button>
+              <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('showDateLabel') : 'Show date'}</span>
+            </label>
+            <div class="theme-menu-row theme-menu-row-inline-range theme-menu-subcontrol">
+              <div class="theme-menu-label">${runtimeT ? runtimeT('headerInfoScaleLabel') : 'Header font size'}</div>
+              <input
+                class="theme-range"
+                id="themeHeaderInfoScaleRange"
+                type="range"
+                aria-label="${runtimeT ? runtimeT('headerInfoScaleLabel') : 'Header font size'}"
+                min="70"
+                max="160"
+                step="5"
+                value="${(typeof themePreferences !== 'undefined' && themePreferences.headerInfoScale) || 100}"
+              >
+              <div class="theme-range-value" id="themeHeaderInfoScaleValue">${(typeof themePreferences !== 'undefined' && themePreferences.headerInfoScale) || 100}%</div>
+            </div>
+            <div class="theme-menu-row theme-menu-row-inline-choices theme-menu-subcontrol">
+              <div class="theme-menu-label">${runtimeT ? runtimeT('headerInfoAlignLabel') : 'Alignment'}</div>
+              <div class="theme-mode-options" role="group" aria-label="${runtimeT ? runtimeT('headerInfoAlignLabel') : 'Alignment'}">
+                <button class="theme-mode-option ${(typeof themePreferences === 'undefined' || themePreferences.headerInfoAlign === 'left') ? 'is-active' : ''}" type="button" data-action="select-header-info-align" data-align="left" aria-pressed="${(typeof themePreferences === 'undefined' || themePreferences.headerInfoAlign === 'left') ? 'true' : 'false'}">${runtimeT ? runtimeT('headerInfoAlignLeft') : 'Left'}</button>
+                <button class="theme-mode-option ${(typeof themePreferences !== 'undefined' && themePreferences.headerInfoAlign === 'center') ? 'is-active' : ''}" type="button" data-action="select-header-info-align" data-align="center" aria-pressed="${(typeof themePreferences !== 'undefined' && themePreferences.headerInfoAlign === 'center') ? 'true' : 'false'}">${runtimeT ? runtimeT('headerInfoAlignCenter') : 'Center'}</button>
+                <button class="theme-mode-option ${(typeof themePreferences !== 'undefined' && themePreferences.headerInfoAlign === 'right') ? 'is-active' : ''}" type="button" data-action="select-header-info-align" data-align="right" aria-pressed="${(typeof themePreferences !== 'undefined' && themePreferences.headerInfoAlign === 'right') ? 'true' : 'false'}">${runtimeT ? runtimeT('headerInfoAlignRight') : 'Right'}</button>
+              </div>
+            </div>
+            <div class="theme-menu-row theme-menu-row-inline-choices theme-menu-subcontrol">
+              <div class="theme-menu-label">${runtimeT ? runtimeT('headerInfoPlacementLabel') : 'Position'}</div>
+              <div class="theme-mode-options" role="group" aria-label="${runtimeT ? runtimeT('headerInfoPlacementLabel') : 'Position'}">
+                <button class="theme-mode-option ${(typeof themePreferences === 'undefined' || themePreferences.headerInfoPlacement !== 'below-search') ? 'is-active' : ''}" type="button" data-action="select-header-info-placement" data-placement="above-search" aria-pressed="${(typeof themePreferences === 'undefined' || themePreferences.headerInfoPlacement !== 'below-search') ? 'true' : 'false'}">${runtimeT ? runtimeT('headerInfoPlacementAbove') : 'Above search'}</button>
+                <button class="theme-mode-option ${(typeof themePreferences !== 'undefined' && themePreferences.headerInfoPlacement === 'below-search') ? 'is-active' : ''}" type="button" data-action="select-header-info-placement" data-placement="below-search" aria-pressed="${(typeof themePreferences !== 'undefined' && themePreferences.headerInfoPlacement === 'below-search') ? 'true' : 'false'}">${runtimeT ? runtimeT('headerInfoPlacementBelow') : 'Below search'}</button>
               </div>
             </div>
           </div>
           <div class="theme-menu-section">
-            <div class="theme-menu-row theme-menu-row-inline-range">
-              <div class="theme-menu-label">${runtimeT ? runtimeT('surfaceDepth') : 'Surface depth'}</div>
-              <input
-                class="theme-range"
-                id="themeTransparencyRange"
-                type="range"
-                aria-label="${runtimeT ? runtimeT('surfaceDepth') : 'Surface depth'}"
-                min="2"
-                max="60"
-                step="1"
-                value="14"
-              >
-              <div class="theme-range-value" id="themeTransparencyValue">14%</div>
-            </div>
+            <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
+              <button class="theme-toggle-switch ${!(globalThis.TabHarborPaneSplit?.getPaneSplitState?.().leftCollapsed) ? 'is-active' : ''}" type="button" data-action="toggle-left-pane" aria-pressed="${!(globalThis.TabHarborPaneSplit?.getPaneSplitState?.().leftCollapsed) ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('showLeftColumnLabel') : 'Show left column'}"></button>
+              <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('showLeftColumnLabel') : 'Show left column'}</span>
+            </label>
           </div>
           <div class="theme-menu-section">
             <div class="theme-menu-row theme-menu-row-inline-range">
@@ -5236,48 +4524,6 @@ function renderWorkspaceThemeTools() {
         </div>
         <div class="theme-menu-panel" id="themeMenuFeaturesPanel" role="tabpanel" aria-labelledby="themeMenuFeaturesTab" data-theme-menu-panel="features" hidden>
           <div class="theme-menu-section">
-            <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
-              <button class="theme-toggle-switch ${chromeTabGroupsEnabled ? 'is-active' : ''}" type="button" data-action="toggle-chrome-tab-groups" aria-pressed="${chromeTabGroupsEnabled ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('chromeTabGroupsLabel') : 'Chrome tab groups'}"></button>
-              <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('chromeTabGroupsLabel') : 'Chrome tab groups'}</span>
-            </label>
-          </div>
-          <div class="theme-menu-section">
-            <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
-              <button class="theme-toggle-switch ${(typeof themePreferences !== 'undefined' && themePreferences.hitokotoEnabled !== false) ? 'is-active' : ''}" type="button" data-action="toggle-hitokoto" aria-pressed="${(typeof themePreferences !== 'undefined' && themePreferences.hitokotoEnabled !== false) ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('hitokotoLabel') : 'Hitokoto'}"></button>
-              <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('hitokotoLabel') : 'Hitokoto'}</span>
-            </label>
-          </div>
-          <div class="theme-menu-section">
-            <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
-              <button class="theme-toggle-switch ${sleepControlEnabled ? 'is-active' : ''}" type="button" data-action="toggle-sleep-control" aria-pressed="${sleepControlEnabled ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('sleepControlLabel') : 'Manual sleep control'}"></button>
-              <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('sleepControlLabel') : 'Manual sleep control'}</span>
-            </label>
-          </div>
-          <div class="theme-menu-section">
-            <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
-              <button class="theme-toggle-switch ${(typeof themePreferences !== 'undefined' && themePreferences.closeDuplicateNewTabsEnabled) ? 'is-active' : ''}" type="button" data-action="toggle-close-duplicate-new-tabs" aria-pressed="${(typeof themePreferences !== 'undefined' && themePreferences.closeDuplicateNewTabsEnabled) ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('closeDuplicateNewTabsLabel') : 'Auto-close duplicate Tab Harbors'}"></button>
-              <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('closeDuplicateNewTabsLabel') : 'Auto-close duplicate Tab Harbors'}</span>
-            </label>
-          </div>
-          <div class="theme-menu-section">
-            <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
-              <button class="theme-toggle-switch ${(typeof themePreferences === 'undefined' || themePreferences.autoFocusSearchEnabled !== false) ? 'is-active' : ''}" type="button" data-action="toggle-auto-focus-search" aria-pressed="${(typeof themePreferences === 'undefined' || themePreferences.autoFocusSearchEnabled !== false) ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('autoFocusSearchLabel') : 'Auto-focus search on new tab'}"></button>
-              <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('autoFocusSearchLabel') : 'Auto-focus search on new tab'}</span>
-            </label>
-          </div>
-          <div class="theme-menu-section">
-            <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
-              <button class="theme-toggle-switch ${(typeof themePreferences !== 'undefined' && themePreferences.quickShortcutOpenMode === 'current-tab') ? 'is-active' : ''}" type="button" data-action="toggle-quick-shortcut-open-mode" aria-pressed="${(typeof themePreferences !== 'undefined' && themePreferences.quickShortcutOpenMode === 'current-tab') ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('quickShortcutOpenModeLabel') : 'Open quick links in current tab'}"></button>
-              <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('quickShortcutOpenModeLabel') : 'Open quick links in current tab'}</span>
-            </label>
-          </div>
-          <div class="theme-menu-section">
-            <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
-              <button class="theme-toggle-switch ${!(globalThis.TabHarborPaneSplit?.getPaneSplitState?.().leftCollapsed) ? 'is-active' : ''}" type="button" data-action="toggle-left-pane" aria-pressed="${!(globalThis.TabHarborPaneSplit?.getPaneSplitState?.().leftCollapsed) ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('showLeftColumnLabel') : 'Show left column'}"></button>
-              <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('showLeftColumnLabel') : 'Show left column'}</span>
-            </label>
-          </div>
-          <div class="theme-menu-section">
             <div class="theme-menu-row theme-menu-row-inline-choices">
               <div class="theme-menu-label">${runtimeT ? runtimeT('searchEngineLabel') : 'Search engine'}</div>
               <div class="theme-mode-options" role="group" aria-label="${runtimeT ? runtimeT('searchEngineLabel') : 'Search engine'}">
@@ -5300,6 +4546,42 @@ function renderWorkspaceThemeTools() {
             </div>
             <div class="theme-menu-row theme-menu-row-inline-select">
               <div class="theme-menu-label theme-menu-hint" id="customSearchUrlHint">${runtimeT ? runtimeT('customSearchUrlHint') : 'Use {query} or %s as the placeholder'}</div>
+            </div>
+          </div>
+          <div class="theme-menu-section">
+            <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
+              <button class="theme-toggle-switch ${(typeof themePreferences === 'undefined' || themePreferences.autoFocusSearchEnabled !== false) ? 'is-active' : ''}" type="button" data-action="toggle-auto-focus-search" aria-pressed="${(typeof themePreferences === 'undefined' || themePreferences.autoFocusSearchEnabled !== false) ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('autoFocusSearchLabel') : 'Auto-focus search on new tab'}"></button>
+              <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('autoFocusSearchLabel') : 'Auto-focus search on new tab'}</span>
+            </label>
+          </div>
+          <div class="theme-menu-section">
+            <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
+              <button class="theme-toggle-switch ${(typeof themePreferences !== 'undefined' && themePreferences.quickShortcutOpenMode === 'current-tab') ? 'is-active' : ''}" type="button" data-action="toggle-quick-shortcut-open-mode" aria-pressed="${(typeof themePreferences !== 'undefined' && themePreferences.quickShortcutOpenMode === 'current-tab') ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('quickShortcutOpenModeLabel') : 'Open quick links in current tab'}"></button>
+              <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('quickShortcutOpenModeLabel') : 'Open quick links in current tab'}</span>
+            </label>
+          </div>
+          <div class="theme-menu-section">
+            <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
+              <button class="theme-toggle-switch ${sleepControlEnabled ? 'is-active' : ''}" type="button" data-action="toggle-sleep-control" aria-pressed="${sleepControlEnabled ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('sleepControlLabel') : 'Manual sleep control'}"></button>
+              <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('sleepControlLabel') : 'Manual sleep control'}</span>
+            </label>
+          </div>
+          <div class="theme-menu-section">
+            <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
+              <button class="theme-toggle-switch ${(typeof themePreferences !== 'undefined' && themePreferences.closeDuplicateNewTabsEnabled) ? 'is-active' : ''}" type="button" data-action="toggle-close-duplicate-new-tabs" aria-pressed="${(typeof themePreferences !== 'undefined' && themePreferences.closeDuplicateNewTabsEnabled) ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('closeDuplicateNewTabsLabel') : 'Auto-close duplicate Tab Harbors'}"></button>
+              <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('closeDuplicateNewTabsLabel') : 'Auto-close duplicate Tab Harbors'}</span>
+            </label>
+          </div>
+        </div>
+        <div class="theme-menu-panel" id="themeMenuGeneralPanel" role="tabpanel" aria-labelledby="themeMenuGeneralTab" data-theme-menu-panel="general" hidden>
+          <div class="theme-menu-section">
+            <div class="theme-menu-row theme-menu-row-inline-choices">
+              <div class="theme-menu-label">${runtimeT ? runtimeT('languageLabel') : 'Language'}</div>
+              <div class="theme-language-options" role="group" aria-label="${runtimeT ? runtimeT('languageLabel') : 'Language'}">
+                <button class="theme-language-option ${languagePreference === 'auto' ? 'is-active' : ''}" type="button" data-action="select-language" data-language="auto" aria-pressed="${languagePreference === 'auto'}">${runtimeT ? runtimeT('languageAuto') : 'Auto'}</button>
+                <button class="theme-language-option ${languagePreference === 'en' ? 'is-active' : ''}" type="button" data-action="select-language" data-language="en" aria-pressed="${languagePreference === 'en'}">${runtimeT ? runtimeT('languageEnglish') : 'English'}</button>
+                <button class="theme-language-option ${languagePreference === 'zh-CN' ? 'is-active' : ''}" type="button" data-action="select-language" data-language="zh-CN" aria-pressed="${languagePreference === 'zh-CN'}">${runtimeT ? runtimeT('languageChinese') : 'Chinese'}</button>
+              </div>
             </div>
           </div>
           <div class="theme-menu-section">
@@ -5446,9 +4728,6 @@ function buildOpenTabsSectionActions() {
     ${dupeUrls.length > 0 ? `<button class="section-icon-action" type="button" data-action="dedup-keep-one" data-dupe-urls="${dupeUrlsEncoded}" aria-label="${dedupLabel}" data-tooltip="${dedupLabel}">
       ${ICONS.closeDuplicates}
     </button>` : ''}
-    <button class="section-icon-action" type="button" data-action="group-card-tabs" data-scope="all" aria-label="${runtimeT ? runtimeT('groupCardTabsLabel') : 'Merge into Chrome group'}" data-tooltip="${runtimeT ? runtimeT('groupCardTabsLabel') : 'Merge into Chrome group'}">
-      ${ICONS.mergeGroup}
-    </button>
     ${sleepControlEnabled ? `<button class="section-icon-action" type="button" data-action="sleep-all-open-tabs" aria-label="${runtimeT ? runtimeT('sleepAllOpenTabsButton') : 'Sleep all tabs'}" data-tooltip="${runtimeT ? runtimeT('sleepAllOpenTabsButton') : 'Sleep all tabs'}">${ICONS.moon}</button>` : ''}
     <button class="section-icon-action" type="button" data-action="save-current-window-session" aria-label="${runtimeT ? runtimeT('saveSessionButton') : 'Save session'}" data-tooltip="${runtimeT ? runtimeT('saveSessionButton') : 'Save session'}">${ICONS.archive}</button>
     <button class="section-icon-action section-icon-action-close" type="button" data-action="close-all-open-tabs" aria-label="${runtimeT ? runtimeT('closeAllTabsButton') : 'Close all tabs'}" data-tooltip="${runtimeT ? runtimeT('closeAllTabsButton') : 'Close all tabs'}">${ICONS.close}</button>`;
@@ -5575,57 +4854,6 @@ async function buildDomainGroups(realTabs = getRealTabs()) {
   }
 
   domainGroups = [];
-  // User-created Chrome tab groups render as first-class cards regardless of
-  // the sync toggle (the toggle only controls pushing domain mirror groups).
-  // Their tabs never fall into domain/landing grouping.
-  let userChromeGroups = [];
-  if (typeof queryUserChromeGroups === 'function') {
-    try {
-      const windowId = await getDashboardWindowIdForOpenTabs();
-      if (windowId != null) {
-        userChromeGroups = await queryUserChromeGroups(windowId);
-      } else {
-        console.warn('[tab-harbor] buildDomainGroups: no dashboard window id — skipping Chrome group cards');
-      }
-    } catch (err) {
-      console.warn('[tab-harbor] buildDomainGroups: Chrome group detection failed:', err);
-    }
-  }
-  // Distinguish "API failure" from "genuinely no groups": surface a throttled
-  // toast ONLY when the whole query failed (no groups came back at all). A
-  // single group's transient query failure must not misreport the entire
-  // result as unavailable — the snapshot fallback below still protects the
-  // affected tabs.
-  if (typeof getChromeGroupsLastError === 'function'
-      && getChromeGroupsLastError()
-      && (userChromeGroups || []).length === 0) {
-    const lastToastAt = window.__chromeGroupsErrorToastAt || 0;
-    if (Date.now() - lastToastAt > 15000) {
-      window.__chromeGroupsErrorToastAt = Date.now();
-      showToast(runtimeT ? runtimeT('toastChromeGroupsUnavailable') : 'Could not read Chrome tab groups');
-    }
-  }
-  const chromeOwnedTabIds = new Set((userChromeGroups || []).flatMap(g => g.tabIds || []));
-  // When queryUserChromeGroups failed or partially failed (C7), tabs that the
-  // openTabs snapshot already knows live in an UNMANAGED native Chrome group
-  // must never fall into domain or manual cards — otherwise syncChromeTabGroups
-  // could move them out of the user's real group into a dashboard mirror.
-  // Managed mirror groups are intentionally NOT treated as user-owned: their
-  // tabs belong to domain cards. The fallback is gated on the query failing:
-  // on a fully successful query the live tab list is authoritative, and a
-  // snapshot that lags behind a tab having LEFT a user group must not hide it
-  // from every card until the next fetch.
-  const chromeGroupsQueryFailed = typeof getChromeGroupsLastError === 'function' && Boolean(getChromeGroupsLastError());
-  if (chromeGroupsQueryFailed) {
-    const managedChromeGroupIds = typeof getManagedChromeGroupIds === 'function'
-      ? getManagedChromeGroupIds()
-      : new Set();
-    for (const tab of realTabs) {
-      if (Number.isInteger(tab?.groupId) && tab.groupId >= 0 && !managedChromeGroupIds.has(tab.groupId)) {
-        chromeOwnedTabIds.add(Number(tab.id));
-      }
-    }
-  }
   const manualGroupMap = Object.fromEntries(
     sessionGroupsState.groups.map(group => [
       group.id,
@@ -5660,8 +4888,6 @@ async function buildDomainGroups(realTabs = getRealTabs()) {
   }
 
   for (const tab of realTabs) {
-    // A tab inside a user-created Chrome group belongs to that group's card.
-    if (chromeOwnedTabIds.has(tab.id)) continue;
     try {
       const assignedGroupId = sessionGroupsState.assignments[String(tab.id)];
       if (assignedGroupId && manualGroupMap[assignedGroupId]) {
@@ -5734,33 +4960,7 @@ async function buildDomainGroups(realTabs = getRealTabs()) {
     }
   }
 
-  // Chrome-group cards mirror the browser's tab strip: one card per
-  // user-created group, ordered by the group's first tab position.
-  // C12: the openTabs snapshot can lag (async/edge timing), so a tab id the
-  // snapshot has not materialized yet must not silently empty the card — keep
-  // a minimal placeholder so the card still renders and the next refresh
-  // fills the rows in.
-  const chromeCards = (userChromeGroups || [])
-    .map(group => ({
-      domain: `${CHROME_GROUP_PREFIX}${group.id}`,
-      label: group.title || 'Group',
-      tabs: (group.tabIds || []).map(id => {
-        const live = openTabs.find(t => Number(t.id) === Number(id));
-        return live || { id: Number(id), url: '', title: '', windowId: Number(group.windowId), groupId: Number(group.id) };
-      }),
-      isChromeGroup: true,
-      chromeGroupId: group.id,
-      chromeGroupColor: group.color,
-      chromeGroupCollapsed: group.collapsed,
-      chromePosition: group.minIndex,
-    }))
-    .filter(group => group.tabs.length > 0);
-
-  if (chromeCards.length > 0) {
-    domainGroups = [...chromeCards, ...applyGroupOrder([...manualGroups, ...automaticGroups], groupOrderState)];
-  } else {
-    domainGroups = applyGroupOrder([...manualGroups, ...automaticGroups], groupOrderState);
-  }
+  domainGroups = applyGroupOrder([...manualGroups, ...automaticGroups], groupOrderState);
   await loadGroupTabOrder(domainGroups);
   return domainGroups;
 }
@@ -5810,7 +5010,7 @@ function renderOpenTabsArea(realTabs = getRealTabs()) {
   refreshPageChipSelectionClasses();
 }
 
-async function renderOpenTabsLayout({ rebuildGroups = true, syncChrome = false, patchDom = false, changedGroupKeys = [] } = {}) {
+async function renderOpenTabsLayout({ rebuildGroups = true, patchDom = false, changedGroupKeys = [] } = {}) {
   const realTabs = getRealTabs();
   if (rebuildGroups) {
     await buildDomainGroups(realTabs);
@@ -5822,9 +5022,6 @@ async function renderOpenTabsLayout({ rebuildGroups = true, syncChrome = false, 
     renderOpenTabsArea(realTabs);
   }
   setupImageErrorHandlers();
-  if (syncChrome) {
-    await syncChromeTabGroupsWithoutImportEcho();
-  }
 }
 
 /* ----------------------------------------------------------------
@@ -5835,7 +5032,7 @@ async function renderOpenTabsLayout({ rebuildGroups = true, syncChrome = false, 
  * renderStaticDashboard()
  *
  * The main render function:
- * 1. Paints greeting + date
+ * 1. Paints greeting + clock + date
  * 2. Fetches open tabs via chrome.tabs.query()
  * 3. Groups tabs by domain (with landing pages pulled out to their own group)
  * 4. Renders domain cards
@@ -5844,23 +5041,7 @@ async function renderOpenTabsLayout({ rebuildGroups = true, syncChrome = false, 
  */
 async function renderStaticDashboard() {
   // --- Header ---
-  const greetingEl = document.getElementById('greeting');
-  const dateEl     = document.getElementById('dateDisplay');
-  if (greetingEl) greetingEl.textContent = getGreeting();
-  if (dateEl)     dateEl.textContent     = getDateDisplay();
-
-  // --- Hitokoto (一言) ---
-  const hitokotoEnabled = typeof themePreferences !== 'undefined' ? themePreferences.hitokotoEnabled : true;
-  const hitokotoEl     = document.getElementById('hitokoto');
-  const hitokotoTextEl = document.getElementById('hitokotoText');
-  const hitokotoFromEl = document.getElementById('hitokotoFrom');
-  if (hitokotoEnabled && hitokotoEl && hitokotoTextEl && hitokotoFromEl) {
-    const hasCachedHitokoto = renderCachedHitokoto(hitokotoTextEl, hitokotoFromEl);
-    hitokotoEl.style.display = hasCachedHitokoto ? '' : 'none';
-    void warmHitokotoCacheInBackground();
-  } else if (hitokotoEl) {
-    hitokotoEl.style.display = 'none';
-  }
+  syncHeaderInfoDisplay();
 
   renderThemeMenu();
   await renderQuickShortcuts();
@@ -5887,9 +5068,6 @@ async function renderStaticDashboard() {
 
 async function renderDashboard() {
   await renderStaticDashboard();
-  if (chromeTabGroupsEnabled) {
-    await syncChromeTabGroupsWithoutImportEcho();
-  }
 }
 
 async function resolveCurrentDashboardTab() {
@@ -5917,16 +5095,6 @@ function shouldSkipStartupTabChange(message = {}) {
   if (message.source !== 'tabs.onCreated' && message.source !== 'tabs.onUpdated') return false;
   if (currentDashboardTabId == null || message.triggerTabId == null) return false;
   return Number(message.triggerTabId) === Number(currentDashboardTabId);
-}
-
-async function collapseChromeGroupsForCurrentTabHarborTab() {
-  if (typeof collapseChromeTabGroupsInWindow !== 'function') return;
-
-  const currentTab = await resolveCurrentDashboardTab();
-
-  const isTabHarborTab = isTabHarborNewTabUrl(currentTab?.url);
-  if (!currentTab?.windowId || !isTabHarborTab) return;
-  await collapseChromeTabGroupsInWindow(currentTab.windowId);
 }
 
 function getWorkspacePaneScrollElements() {
@@ -5993,8 +5161,12 @@ document.addEventListener('click', async (e) => {
   }
 
   if (action === 'select-theme-menu-tab') {
-    themeMenuActiveTab = actionEl.dataset.themeMenuTab === 'features' ? 'features' : 'appearance';
+    themeMenuActiveTab = typeof normalizeThemeMenuTab === 'function'
+      ? normalizeThemeMenuTab(actionEl.dataset.themeMenuTab)
+      : (actionEl.dataset.themeMenuTab || 'appearance');
     renderThemeMenu();
+    const activePanel = document.querySelector(`#themeMenuPanel [data-theme-menu-panel="${themeMenuActiveTab}"]`);
+    if (activePanel) activePanel.scrollTop = 0;
     return;
   }
 
@@ -6161,34 +5333,36 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
-  if (action === 'toggle-chrome-tab-groups') {
-    const nextEnabled = !chromeTabGroupsEnabled;
-    if (typeof setThemeMenuOpen === 'function') setThemeMenuOpen(false);
-    await applyChromeTabGroupsToggle(nextEnabled);
+  if (action === 'toggle-show-greeting') {
+    const nextEnabled = !(typeof themePreferences === 'undefined' || themePreferences.showGreeting !== false);
+    await saveThemePreferences({ showGreeting: nextEnabled });
+    syncHeaderInfoDisplay();
     return;
   }
 
-  if (action === 'toggle-hitokoto') {
-    const nextEnabled = !(typeof themePreferences !== 'undefined' && themePreferences.hitokotoEnabled);
-    await saveThemePreferences({ hitokotoEnabled: nextEnabled });
-    const hitokotoEl = document.getElementById('hitokoto');
-    const hitokotoTextEl = document.getElementById('hitokotoText');
-    const hitokotoFromEl = document.getElementById('hitokotoFrom');
-    if (hitokotoEl) hitokotoEl.style.display = nextEnabled ? '' : 'none';
-    if (nextEnabled && hitokotoTextEl && hitokotoFromEl) {
-      const hasCachedHitokoto = renderCachedHitokoto(hitokotoTextEl, hitokotoFromEl);
-      if (hitokotoEl) hitokotoEl.style.display = hasCachedHitokoto ? '' : 'none';
-      void refreshHitokotoInBackground(hitokotoTextEl, hitokotoFromEl);
-    } else if (!nextEnabled && hitokotoTextEl && hitokotoFromEl) {
-      hitokotoTextEl.textContent = '';
-      hitokotoFromEl.textContent = '';
-    }
-    // Sync toggle switch visual state (renderThemeMenu does not know about this switch)
-    const toggleSwitch = document.querySelector('[data-action="toggle-hitokoto"]');
-    if (toggleSwitch) {
-      toggleSwitch.classList.toggle('is-active', nextEnabled);
-      toggleSwitch.setAttribute('aria-pressed', String(nextEnabled));
-    }
+  if (action === 'toggle-show-clock') {
+    const nextEnabled = !(typeof themePreferences === 'undefined' || themePreferences.showClock !== false);
+    await saveThemePreferences({ showClock: nextEnabled });
+    syncHeaderInfoDisplay();
+    return;
+  }
+
+  if (action === 'toggle-show-date') {
+    const nextEnabled = !(typeof themePreferences === 'undefined' || themePreferences.showDate !== false);
+    await saveThemePreferences({ showDate: nextEnabled });
+    syncHeaderInfoDisplay();
+    return;
+  }
+
+  if (action === 'select-header-info-align') {
+    const nextAlign = actionEl.dataset.align || 'left';
+    await saveThemePreferences({ headerInfoAlign: nextAlign });
+    return;
+  }
+
+  if (action === 'select-header-info-placement') {
+    const nextPlacement = actionEl.dataset.placement || 'above-search';
+    await saveThemePreferences({ headerInfoPlacement: nextPlacement });
     return;
   }
 
@@ -6382,10 +5556,6 @@ document.addEventListener('click', async (e) => {
     const tabUrl = actionEl.dataset.tabUrl;
     const tabId = actionEl.dataset.tabId || '';
     if (tabUrl || tabId) await focusTab(tabUrl, tabId);
-    return;
-  }
-
-  if (action === 'toggle-chrome-tab-groups') {
     return;
   }
 
@@ -6626,77 +5796,6 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
-  // ---- Merge the whole selection into ONE new Chrome tab group ----
-  if (action === 'batch-merge-chrome-group') {
-    e.stopPropagation();
-    if (batchActionInFlight) return;
-    batchActionInFlight = true;
-    try {
-      // Skip pinned tabs (Chrome cannot group them). Tabs already inside a
-      // Chrome group ARE merged: chrome.tabs.group without a groupId moves them
-      // out of their source group and into the newly created group.
-      const pinnedIds = new Set((openTabs || []).filter(t => t?.pinned).map(t => Number(t.id)));
-      const allSelected = getSelectedBatchTabIds();
-      const tabIds = allSelected.filter(id => !pinnedIds.has(id));
-      const skippedCount = allSelected.length - tabIds.length;
-      if (!tabIds.length) {
-        showToast(runtimeT ? runtimeT('toastBatchMergeNoEligible') : 'No eligible tabs to merge');
-        return;
-      }
-      beginBatchAction();
-
-      let mergeResult;
-      try {
-        // Resolve the name from the ACTUAL merged ids: stale ids dropped by
-        // groupTabsWithStaleRetry must not drive the group name.
-        const title = (mergedIds) => buildBatchMergeGroupTitle(mergedIds);
-        const color = typeof runtimeAssignGroupColor === 'function'
-          ? runtimeAssignGroupColor('all', chromeGroupMergeColorIndex++)
-          : 'blue';
-        mergeResult = await mergeTabsIntoChromeGroup(tabIds, { title, color });
-      } catch (err) {
-        window.__suppressAutoRefreshUntil = 0;
-        showToast(runtimeT ? runtimeT('toastGroupCreateFailed') : 'Could not create Chrome tab group');
-        return;
-      }
-
-      // Tabs moving into a native group drop their dashboard manual-group
-      // assignments (same cleanup as the drag-into-Chrome-group path). The
-      // group side effect has already happened, so a storage failure must not
-      // leave the selection/suppression dangling (C6/C22).
-      const mergedTabIds = mergeResult?.mergedTabIds || tabIds;
-      try {
-        let nextState = clearTabsFromSessionGroups(sessionGroupsState, mergedTabIds);
-        nextState = pruneSessionGroups(nextState, getOpenTabIdsForSessionPruning());
-        await saveSessionGroups(nextState);
-      } catch (err) {
-        console.warn('[tab-harbor] batch merge: session cleanup failed after group creation:', err);
-        await finishBatchAction({ clearSelection: true });
-        showToast(runtimeT ? runtimeT('toastBatchMergeCleanupFailed') : 'Merged tabs, but could not update saved groups');
-        return;
-      }
-
-      await finishBatchAction({ clearSelection: true });
-      if (!mergeResult.updated) {
-        showToast(runtimeT
-          ? runtimeT('toastBatchMergedGroupRenameFailed', { count: mergedTabIds.length })
-          : `Merged ${mergedTabIds.length} tabs, but could not name the group`);
-      } else if (skippedCount > 0) {
-        showToast(runtimeT
-          ? runtimeT('toastBatchMergedChromeGroupWithSkipped', { count: mergedTabIds.length, skipped: skippedCount })
-          : `Merged ${mergedTabIds.length} tabs into a Chrome tab group (${skippedCount} skipped)`);
-      } else {
-        showToast(runtimeT
-          ? runtimeT('toastBatchMergedChromeGroup', { count: mergedTabIds.length })
-          : `Merged ${mergedTabIds.length} tabs into a Chrome tab group`);
-      }
-      return;
-    } finally {
-      batchActionInFlight = false;
-      window.__suppressAutoRefreshUntil = 0;
-    }
-  }
-
   if (action === 'clear-chip-selection') {
     e.stopPropagation();
     clearPageChipSelection();
@@ -6719,9 +5818,7 @@ document.addEventListener('click', async (e) => {
 
       const urls      = group.tabs.map(t => t.url);
       // Landing pages and custom groups (whose domain key isn't a real hostname)
-      // must use exact URL matching to avoid closing unrelated tabs. Chrome-group
-      // cards are scoped by their own tab ids: URL matching would close same-URL
-      // tabs outside the group (C12).
+      // must use exact URL matching to avoid closing unrelated tabs.
       const useExact  = group.domain === '__landing-pages__' || !!group.label;
 
       // Start the card exit immediately so the close feels instant; the tabs
@@ -6739,12 +5836,7 @@ document.addEventListener('click', async (e) => {
       // rebuild so the nav and remaining cards reflect the closed group.
       let closeResult = { closedCount: 0 };
       try {
-        if (group.isChromeGroup) {
-          const tabIds = group.tabs.map(t => Number(t.id)).filter(Number.isFinite);
-          closeResult = await closeTabsSafely(tabIds, { playSound: false });
-        } else {
-          closeResult = await closeTabsByUrlsSafely(urls, { exact: useExact, playSound: false });
-        }
+        closeResult = await closeTabsByUrlsSafely(urls, { exact: useExact, playSound: false });
       } catch { /* swallow: tabs may already be gone */ }
       await renderDashboard();
       window.__suppressAutoRefreshUntil = 0;
@@ -6851,136 +5943,22 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
-  // ---- Merge tabs into one Chrome tab group ----
-  if (action === 'group-card-tabs') {
-    if (cardActionInFlight) return;
-    cardActionInFlight = true;
-    try {
-      const scope = actionEl.dataset.scope || '';
-      const domainId = actionEl.dataset.domainId || '';
-      const group = scope === 'all' ? null : domainGroups.find(g => getStableGroupId(g.domain) === domainId);
-      if (scope !== 'all' && !group) return;
-
-      const tabIds = [];
-      if (scope === 'all') {
-        // Section-header variant: merge every open tab (all cards) into one
-        // Chrome tab group. Pinned tabs and existing Chrome-group cards stay
-        // outside the merged group.
-        for (const g of domainGroups) {
-          if (g.isChromeGroup) continue;
-          for (const tab of getOrderedUniqueTabsForGroup(g)) {
-            const id = Number(tab?.id);
-            if (!Number.isInteger(id) || id <= 0) continue;
-            if (tab?.pinned) continue;
-            tabIds.push(id);
-          }
-        }
-      } else if (group) {
-        // Per-domain merge: pinned tabs stay outside the merged Chrome group,
-        // matching the section-header merge-all path (Chrome cannot group them).
-        for (const tab of getOrderedUniqueTabsForGroup(group)) {
-          const id = Number(tab?.id);
-          if (!Number.isInteger(id) || id <= 0) continue;
-          if (tab?.pinned) continue;
-          tabIds.push(id);
-        }
-      }
-      if (!tabIds.length) return;
-
-      // Suppress auto-refresh to prevent animation spam
-      window.__suppressAutoRefreshUntil = Date.now() + 2000;
-      // The dashboard's own group write must not echo through the event
-      // subscription (same mute contract as every other group write path).
-      if (typeof muteChromeGroupEvents === 'function') muteChromeGroupEvents();
-
-      let mergeResult;
-      try {
-        // The merge-all label is count-based: resolve it from the ACTUAL merged
-        // ids so stale ids dropped by groupTabsWithStaleRetry cannot inflate the
-        // count in the group title.
-        const label = scope === 'all'
-          ? (mergedIds) => (runtimeT ? runtimeT('mergeAllGroupTitle', { count: mergedIds.length }) : `Open tabs (${mergedIds.length})`)
-          : getGroupDisplayLabel(group);
-        // Merged groups rotate through the accent palette (not always grey):
-        // both the section-header merge-all and the per-domain merge use the
-        // same shared counter so consecutive merges get different colors.
-        const color = typeof runtimeAssignGroupColor === 'function'
-          ? runtimeAssignGroupColor(scope === 'all' ? 'all' : group.domain, chromeGroupMergeColorIndex++)
-          : 'blue';
-        mergeResult = await mergeTabsIntoChromeGroup(tabIds, { title: label, color });
-      } catch (err) {
-        window.__suppressAutoRefreshUntil = 0;
-        showToast(runtimeT ? runtimeT('toastGroupCreateFailed') : 'Could not create Chrome tab group');
-        return;
-      }
-
-      // Tabs moving into a native group drop their dashboard manual-group
-      // assignments, matching the batch-merge and drag-into-Chrome-group paths
-      // (C2). Use the actual merged ids so stale tabs are not carried forward.
-      const mergedTabIds = mergeResult?.mergedTabIds || tabIds;
-      let cleanupFailed = false;
-      try {
-        let nextState = clearTabsFromSessionGroups(sessionGroupsState, mergedTabIds);
-        nextState = pruneSessionGroups(nextState, getOpenTabIdsForSessionPruning());
-        await saveSessionGroups(nextState);
-      } catch (err) {
-        cleanupFailed = true;
-        console.warn('[tab-harbor] group-card merge: session cleanup failed:', err);
-      }
-
-      // The merge consumes the selection (matching the batch-merge path, which
-      // calls finishBatchAction({ clearSelection: true })): without this the
-      // handle multi-selection would keep highlighting rows that now live in
-      // the native group.
-      clearPageChipSelection();
-
-      // Rebuild so the card reflects the new native group right away.
-      await renderDashboard();
-      window.__suppressAutoRefreshUntil = 0;
-
-      if (cleanupFailed) {
-        showToast(runtimeT ? runtimeT('toastBatchMergeCleanupFailed') : 'Merged tabs, but could not update saved groups');
-      } else if (mergeResult.updated) {
-        showToast(runtimeT ? runtimeT('toastGroupCreated') : 'Created Chrome tab group');
-      } else {
-        showToast(runtimeT
-          ? runtimeT('toastBatchMergedGroupRenameFailed', { count: mergedTabIds.length })
-          : `Merged ${mergedTabIds.length} tabs, but could not name the group`);
-      }
-      return;
-    } finally {
-      cardActionInFlight = false;
-    }
-  }
-
   // ---- Close duplicates, keep one copy ----
   if (action === 'dedup-keep-one') {
     if (cardActionInFlight) return;
     cardActionInFlight = true;
     try {
-      // Chrome-group cards dedup within their own tab set only; URL-wide
-      // matching would close same-URL tabs outside the group (C12).
-      const chromeCard = actionEl.closest('.mission-card.chrome-group-card');
-      const chromeGroupId = chromeCard?.dataset?.chromeGroupId;
-      const chromeGroup = chromeGroupId
-        ? domainGroups.find(g => g.isChromeGroup && String(g.chromeGroupId) === String(chromeGroupId))
-        : null;
       const urlsEncoded = actionEl.dataset.dupeUrls || '';
       const urls = urlsEncoded.split(',').map(u => decodeURIComponent(u)).filter(Boolean);
-      const chromeTabIds = chromeGroup
-        ? chromeGroup.tabs.map(t => Number(t.id)).filter(Number.isFinite)
-        : [];
 
       // No-op selections must return BEFORE the refresh-suppression window is
       // raised: an early return can never leak a 2s auto-refresh block.
-      if (chromeGroup ? chromeTabIds.length === 0 : urls.length === 0) return;
+      if (urls.length === 0) return;
 
       // Suppress auto-refresh to prevent animation spam
       window.__suppressAutoRefreshUntil = Date.now() + 2000;
 
-      const closeResult = chromeGroup
-        ? await closeDuplicatesInSelection(chromeTabIds, { playSound: false })
-        : await closeDuplicatesByUrls(urls, { keepOne: true, playSound: false });
+      const closeResult = await closeDuplicatesByUrls(urls, { keepOne: true, playSound: false });
       if (closeResult.closedCount > 0) {
         playCloseSound();
       }
@@ -7082,6 +6060,33 @@ document.addEventListener('pointerdown', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
+  if (themeMenuOpen && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
+    const activeTabEl = e.target?.closest?.('#themeMenuPanel [role="tab"][data-theme-menu-tab]');
+    if (activeTabEl) {
+      const tabs = Array.from(document.querySelectorAll('#themeMenuPanel [role="tab"][data-theme-menu-tab]'));
+      const currentIndex = tabs.indexOf(activeTabEl);
+      if (currentIndex >= 0 && tabs.length > 0) {
+        let nextIndex = currentIndex;
+        if (e.key === 'ArrowRight') nextIndex = (currentIndex + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') nextIndex = 0;
+        else if (e.key === 'End') nextIndex = tabs.length - 1;
+        const nextTab = tabs[nextIndex];
+        if (nextTab) {
+          e.preventDefault();
+          themeMenuActiveTab = typeof normalizeThemeMenuTab === 'function'
+            ? normalizeThemeMenuTab(nextTab.dataset.themeMenuTab)
+            : (nextTab.dataset.themeMenuTab || 'appearance');
+          renderThemeMenu();
+          nextTab.focus();
+          const activePanel = document.querySelector(`#themeMenuPanel [data-theme-menu-panel="${themeMenuActiveTab}"]`);
+          if (activePanel) activePanel.scrollTop = 0;
+        }
+        return;
+      }
+    }
+  }
+
   if (e.key === 'Escape' && themeMenuOpen) {
     setThemeMenuOpen(false, { restoreFocus: true });
     return;
@@ -7248,58 +6253,11 @@ function selectPageChipRange(targetId, anchorId) {
 }
 
 /**
- * buildBatchMergeGroupTitle(tabIds)
- *
- * Names a new Chrome tab group from the SELECTED tabs' content: the most
- * frequent domain wins (single-domain selections use the bare site name, e.g.
- * "GitHub"; mixed selections append the count, e.g. "GitHub ×3"), falling back
- * to the first tab's title when no domain is resolvable, then to the generic
- * "Selected (N)" label. Chrome exposes no content-aware naming API, so the
- * heuristic runs locally.
- */
-function buildBatchMergeGroupTitle(tabIds) {
-  // Keep common brand names in their canonical casing; friendlyDomain would
-  // otherwise turn "github.com" into "Github".
-  const BRAND_DOMAIN_LABELS = {
-    'github.com': 'GitHub',
-    'youtube.com': 'YouTube',
-  };
-  const tabs = getTabsByIds(tabIds);
-  const counts = new Map();
-  for (const tab of tabs) {
-    const rawUrl = String(tab?.url || '');
-    // Internal pages (chrome://, about:) never drive the group name.
-    if (/^(chrome|about|edge|brave|opera):/i.test(rawUrl)) continue;
-    let hostname = '';
-    try { hostname = new URL(rawUrl).hostname || ''; } catch { hostname = ''; }
-    if (!hostname) continue;
-    hostname = hostname.replace(/^www\./, '');
-    if (!hostname) continue;
-    counts.set(hostname, (counts.get(hostname) || 0) + 1);
-  }
-  if (counts.size > 0) {
-    let topDomain = '';
-    let topCount = 0;
-    for (const [domain, count] of counts) {
-      if (count > topCount) {
-        topDomain = domain;
-        topCount = count;
-      }
-    }
-    const label = BRAND_DOMAIN_LABELS[topDomain] || friendlyDomain(topDomain) || topDomain || 'Group';
-    return counts.size === 1 ? label : `${label} ×${topCount}`;
-  }
-  const firstTitle = tabs.find(t => t?.title)?.title;
-  if (firstTitle) return firstTitle.trim().slice(0, 40) || 'Group';
-  return runtimeT ? runtimeT('batchMergeGroupTitle', { count: tabIds.length }) : `Selected (${tabIds.length})`;
-}
-
-/**
  * syncPageChipBatchBar()
  *
  * While a multi-selection exists, the open-tabs section header transforms in
  * place: the title becomes the selection count and the header's icon actions
- * are replaced by the batch action bar (clear / dedup / merge / sleep / save
+ * are replaced by the batch action bar (clear / dedup / sleep / save
  * / close). The row keeps the section header's height and quiet style — no
  * separate strip is appended.
  */
@@ -7332,7 +6290,6 @@ function syncPageChipBatchBar() {
     bar.innerHTML = `
       <button type="button" class="page-chip-batch-action" data-action="clear-chip-selection" aria-label="${runtimeT ? runtimeT('batchClearSelection') : 'Clear selection'}" data-tooltip="${runtimeT ? runtimeT('batchClearSelection') : 'Clear selection'}">${ICONS.deselect}</button>
       <button type="button" class="page-chip-batch-action" data-action="batch-dedup-selection" aria-label="${runtimeT ? runtimeT('batchCloseDuplicates') : 'Close selected duplicates'}" data-tooltip="${runtimeT ? runtimeT('batchCloseDuplicates') : 'Close selected duplicates'}">${ICONS.closeDuplicates}</button>
-      <button type="button" class="page-chip-batch-action" data-action="batch-merge-chrome-group" aria-label="${runtimeT ? runtimeT('batchMergeChromeGroup') : 'Merge into Chrome group'}" data-tooltip="${runtimeT ? runtimeT('batchMergeChromeGroup') : 'Merge into Chrome group'}">${ICONS.mergeGroup}</button>
       ${sleepControlEnabled ? `<button type="button" class="page-chip-batch-action" data-action="batch-discard-tabs" aria-label="${runtimeT ? runtimeT('batchSleepTabs') : 'Sleep selected'}" data-tooltip="${runtimeT ? runtimeT('batchSleepTabs') : 'Sleep selected'}">${ICONS.moon}</button>` : ''}
       <button type="button" class="page-chip-batch-action" data-action="batch-save-session" aria-label="${runtimeT ? runtimeT('batchSaveSession') : 'Save session'}" data-tooltip="${runtimeT ? runtimeT('batchSaveSession') : 'Save session'}">${ICONS.archive}</button>
       <button type="button" class="page-chip-batch-action" data-action="batch-close-tabs" aria-label="${runtimeT ? runtimeT('batchCloseTabs') : 'Close selected'}" data-tooltip="${runtimeT ? runtimeT('batchCloseTabs') : 'Close selected'}">${ICONS.close}</button>
@@ -7745,7 +6702,6 @@ document.addEventListener('pointerup', async () => {
 
   if (moved) {
     applyLiveGroupOrder(nextGroupOrder, { reorderCards: true, reorderNav: true });
-    await syncChromeTabGroupsWithoutImportEcho();
   }
 });
 
@@ -7824,6 +6780,18 @@ document.addEventListener('input', async (e) => {
     applyThemePreferences();
     const valueEl = document.getElementById('themeShortcutScaleValue');
     if (valueEl) valueEl.textContent = `${themePreferences.shortcutScale}%`;
+    await chrome.storage.local.set({ [THEME_PREFERENCES_KEY]: themePreferences });
+    return;
+  }
+
+  if (e.target.id === 'themeHeaderInfoScaleRange') {
+    themePreferences = normalizeThemePreferences({
+      ...themePreferences,
+      headerInfoScale: Number(e.target.value),
+    });
+    applyThemePreferences();
+    const valueEl = document.getElementById('themeHeaderInfoScaleValue');
+    if (valueEl) valueEl.textContent = `${themePreferences.headerInfoScale}%`;
     await chrome.storage.local.set({ [THEME_PREFERENCES_KEY]: themePreferences });
     return;
   }
@@ -8118,24 +7086,9 @@ async function initializeDashboardRuntime() {
       }
     }, { passive: false });
   }
-  if (typeof loadChromeTabGroupsSetting === 'function') {
-    chromeTabGroupsEnabled = await loadChromeTabGroupsSetting();
-  }
-  await loadImportedChromeGroupMeta();
   ensureSessionGroupTabReplacementSubscription();
-  if (chromeTabGroupsEnabled) {
-    await fetchOpenTabs();
-    const realTabs = getRealTabs();
-    await loadSessionGroups(getOpenTabIdsForSessionPruning());
-    if (shouldImportChromeGroupsIntoSessionState()) {
-      const importedCount = await importChromeNativeGroupsIntoSessionGroups();
-      if (typeof setImportMode === 'function') setImportMode(importedCount > 0);
-    }
-  }
-  ensureChromeTabGroupsSubscription();
-  disableChromeTabGroupsImportModeForLocalEdits();
   await renderDashboard();
-  await collapseChromeGroupsForCurrentTabHarborTab();
+  startHeaderClockTicker();
   updateBackToTopVisibility();
 
   // Search-field auto-focus + inline suggestions.
@@ -8260,12 +7213,12 @@ function mountDashboardRuntime() {
       if (isExtensionContextInvalidated(event?.reason)) recoverFromInvalidatedExtensionContext();
     });
     window.addEventListener('focus', () => {
-      void collapseChromeGroupsForCurrentTabHarborTab();
+      syncHeaderInfoDisplay();
       focusSearchFieldOnForeground();
     });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
-        void collapseChromeGroupsForCurrentTabHarborTab();
+        syncHeaderInfoDisplay();
         focusSearchFieldOnForeground();
       }
     });

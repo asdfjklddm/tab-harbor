@@ -247,15 +247,7 @@
 
   const dashboardUrl = (globalScope.location && globalScope.location.href) || 'http://localhost:3000/';
 
-  const tabGroupsList = [
-    {
-      id: 21,
-      windowId: DEFAULT_WINDOW_ID,
-      title: 'Reading Desk',
-      color: 'green',
-      collapsed: false,
-    },
-  ];
+  const tabGroupsList = [];
 
   const tabsList = [
     {
@@ -325,7 +317,7 @@
       active: false,
       pinned: false,
       discarded: false,
-      groupId: 21,
+      groupId: -1,
       title: 'The Craft of Typography — Practical Typography',
       url: 'https://practicaltypography.com/',
       favIconUrl: '',
@@ -337,7 +329,7 @@
       active: false,
       pinned: false,
       discarded: false,
-      groupId: 21,
+      groupId: -1,
       title: 'Wikipedia — Information Architecture',
       url: 'https://en.wikipedia.org/wiki/Information_architecture',
       favIconUrl: '',
@@ -362,8 +354,8 @@
       pinned: false,
       discarded: false,
       groupId: -1,
-      title: 'Chrome Extensions — Tab Groups API',
-      url: 'https://developer.chrome.com/docs/extensions/reference/api/tabGroups',
+      title: 'Chrome Extensions — Storage API',
+      url: 'https://developer.chrome.com/docs/extensions/reference/api/storage',
       favIconUrl: '',
     },
     {

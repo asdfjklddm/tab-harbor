@@ -303,63 +303,98 @@ body.has-video-wallpaper::after {
 
 .header-title-row {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     justify-content: flex-start;
-    gap: 18px;
+    gap: 10px 18px;
     width: 100%;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
+    order: 0;
+}
+
+.header-title-row[hidden] {
+    display: none;
+}
+
+.header-title-row[data-header-align="left"] {
+    justify-content: flex-start;
+    text-align: left;
+}
+
+.header-title-row[data-header-align="center"] {
+    justify-content: center;
+    text-align: center;
+}
+
+.header-title-row[data-header-align="right"] {
+    justify-content: flex-end;
+    text-align: right;
 }
 
 .header-left h1 {
     font-family: "Libre Caslon Display", serif;
     font-weight: 400;
-    font-size: 40px;
-    font-size: var(--ui-font-40);
+    font-size: calc(var(--ui-font-40) * var(--header-info-scale, 1));
     letter-spacing: -0.02em;
     color: var(--ink);
     margin-bottom: 0;
     white-space: nowrap;
-    line-height: 1;
+    line-height: 1.04;
+}
+
+.header-left .header-clock {
+    font-family: "Libre Caslon Display", serif;
+    font-variant-numeric: tabular-nums;
+    font-weight: 400;
+    font-size: calc(var(--ui-font-40) * 0.92 * var(--header-info-scale, 1));
+    letter-spacing: -0.015em;
+    color: var(--ink);
+    white-space: nowrap;
+    line-height: 1.04;
 }
 
 .header-left .date {
-    font-size: 10px;
-    font-size: var(--ui-font-10);
+    font-size: calc(var(--ui-font-10) * var(--header-info-scale, 1));
     color: var(--muted);
     font-weight: 600;
     letter-spacing: 0.18em;
     text-transform: uppercase;
     white-space: nowrap;
-    line-height: 1;
-    transform: translateY(1px);
+    line-height: 1.2;
 }
 
-.hitokoto {
-    margin-top: 10px;
-    font-family: "Libre Caslon Display", serif;
-    font-size: 14px;
-    font-size: var(--ui-font-14);
-    line-height: 1.6;
-    color: color-mix(in srgb, var(--muted) 85%, var(--ink) 15%);
-    max-width: 520px;
-}
-
-.hitokoto-text {
-    font-style: italic;
-}
-
-.hitokoto-from {
-    font-size: 12px;
-    font-size: var(--ui-font-12);
-    color: var(--muted);
-    font-style: normal;
-    white-space: nowrap;
+.header-left h1[hidden],
+.header-left .header-clock[hidden],
+.header-left .date[hidden] {
+    display: none;
 }
 
 .header-search {
     margin-top: 14px;
     width: 100%;
     align-self: stretch;
+    order: 1;
+}
+
+.header-left .quick-tabs {
+    order: 2;
+}
+
+.header-left .header-title-row[hidden] + .header-search {
+    margin-top: 0;
+}
+
+.header-left[data-header-placement="below-search"] .header-search {
+    order: 0;
+    margin-top: 0;
+}
+
+.header-left[data-header-placement="below-search"] .header-title-row {
+    order: 1;
+    margin-top: 16px;
+}
+
+.header-left[data-header-placement="below-search"] .quick-tabs {
+    order: 2;
 }
 
 .header-search-label {
@@ -977,7 +1012,9 @@ body.quick-shortcut-list-dragging .quick-shortcut-open {
     position: absolute;
     top: calc(100% + 10px);
     right: 0;
-    width: 320px;
+    width: 356px;
+    max-height: min(620px, calc(100vh - 88px));
+    overflow: hidden;
     border: 1px solid
         color-mix(
             in srgb,
@@ -1005,25 +1042,27 @@ body.quick-shortcut-list-dragging .quick-shortcut-open {
 .theme-menu-section {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
 }
 
 .theme-menu-section + .theme-menu-section {
-    margin-top: 14px;
-    padding-top: 14px;
+    margin-top: 12px;
+    padding-top: 12px;
     border-top: 1px solid
         color-mix(in srgb, var(--workspace-accent-border) 18%, transparent);
 }
 
 .theme-menu-tabs {
     display: flex;
+    flex: 0 0 auto;
     align-items: center;
-    justify-content: flex-start;
-    gap: 18px;
-    margin-bottom: 16px;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
     padding-bottom: 10px;
     border-bottom: 1px solid
         color-mix(in srgb, var(--workspace-accent-border) 18%, transparent);
+    white-space: nowrap;
 }
 
 .theme-menu-tab {
@@ -1032,17 +1071,24 @@ body.quick-shortcut-list-dragging .quick-shortcut-open {
     background: transparent;
     color: color-mix(in srgb, var(--muted) 74%, var(--ink) 26%);
     min-height: auto;
-    padding: 0 0 3px;
+    padding: 2px 0 3px;
     font-family: "Public Sans", sans-serif;
     font-size: 12px;
     font-size: var(--ui-font-12);
     font-weight: 700;
+    white-space: nowrap;
+    flex-shrink: 0;
     cursor: pointer;
     transition: color 0.15s ease;
 }
 
 .theme-menu-tab:hover {
     color: var(--ink);
+}
+
+.theme-menu-tab:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--theme-accent-strong) 68%, transparent);
+    outline-offset: 4px;
 }
 
 .theme-menu-tab.is-active {
@@ -1055,6 +1101,29 @@ body.quick-shortcut-list-dragging .quick-shortcut-open {
         var(--workspace-accent-border) 68%,
         transparent
     );
+}
+
+.theme-menu-panel {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-right: 2px;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--warm-gray) 68%, transparent) transparent;
+}
+
+.theme-menu-panel::-webkit-scrollbar {
+    width: 5px;
+}
+
+.theme-menu-panel::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.theme-menu-panel::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--warm-gray) 68%, transparent);
+    border-radius: 999px;
 }
 
 .theme-menu-panel[hidden] {
@@ -1373,7 +1442,17 @@ body.theme-tone-dark .deferred-shell {
     color: var(--ink);
 }
 
-/* ---- Chrome tab groups toggle ---- */
+/* ---- Feature menu toggles ---- */
+.theme-menu-subcontrol {
+    margin-top: 2px;
+}
+
+.theme-menu-subcontrol:not(.theme-menu-row) {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
 .theme-menu-toggle-label {
     display: flex;
     align-items: center;
@@ -1905,39 +1984,6 @@ body.group-dragging .group-nav-button {
 }
 .mission-card.has-neutral-bar::before {
     background: var(--warm-gray);
-}
-
-/* User-created Chrome group cards wear their native group color on the card
-   name and the tab rows' drag handles — a quiet accent that follows the
-   group's real Chrome color without adding a separate bar. The NAME uses
-   the pure native group color so it visually matches the group chip in the
-   browser tab strip (light palettes may show lower contrast for very light
-   group colors — accepted tradeoff for visual consistency). Hover/focus
-   feedback uses an underline instead of a color shift so keyboard focus
-   stays visible without relying on contrast. The drag handles keep the
-   pure group color too. */
-.mission-card.chrome-group-card .mission-name {
-    color: var(--chrome-group-color, var(--ink));
-}
-
-.mission-card.chrome-group-card .mission-rename-trigger:hover .mission-name,
-.mission-card.chrome-group-card .mission-rename-trigger:focus-visible .mission-name {
-    color: var(--chrome-group-color, var(--ink));
-    text-decoration: underline;
-    text-underline-offset: 3px;
-    text-decoration-thickness: 1.5px;
-}
-
-.mission-card.chrome-group-card .chip-reorder-handle {
-    color: var(--chrome-group-color, color-mix(in srgb, var(--ink) 84%, var(--muted) 16%));
-}
-
-.mission-card.chrome-group-card .chip-reorder-handle:hover,
-.mission-card.chrome-group-card .chip-reorder-handle:focus-visible {
-    /* Hover/focus must be visibly different from the resting pure group
-       color; mix toward the ink so the feedback stays readable in light
-       themes too (C29). */
-    color: color-mix(in srgb, var(--chrome-group-color, var(--ink)) 55%, var(--ink));
 }
 
 .mission-card:hover {
@@ -4747,17 +4793,13 @@ body.is-pane-resizing * {
         align-items: flex-start;
     }
     .header-title-row {
-        justify-content: flex-start;
-        gap: 12px;
-    }
-    .hitokoto {
-        max-width: 100%;
+        gap: 8px 12px;
     }
     .quick-tabs-grid {
         gap: 12px 10px;
     }
     .theme-menu {
-        width: min(320px, calc(100vw - 32px));
+        width: min(356px, calc(100vw - 32px));
     }
     .saved-tabs-page-header,
     .saved-session-card {

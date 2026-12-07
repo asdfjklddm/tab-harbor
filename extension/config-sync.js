@@ -22,8 +22,6 @@
     'groupLabelOverrides',
     'savedTabSessionOrder',
     'savedTabSessionCollapsedState',
-    'chromeTabGroupsEnabled',
-    'importedChromeSessionGroups',
     'deferredTriggerPosition',
     'popupView',
   ];
@@ -40,8 +38,6 @@
     groupLabelOverrides: {},
     savedTabSessionOrder: [],
     savedTabSessionCollapsedState: {},
-    chromeTabGroupsEnabled: false,
-    importedChromeSessionGroups: { entries: [] },
     deferredTriggerPosition: { top: null },
     popupView: 'shortcuts',
   };
@@ -99,7 +95,6 @@
     }
     if (key === 'languagePreference') return typeof value === 'string';
     if (key === 'popupView') return typeof value === 'string';
-    if (key === 'chromeTabGroupsEnabled') return typeof value === 'boolean';
     return isValidConfigObject(value);
   }
 

@@ -22,6 +22,7 @@ const {
   cleanTitle,
   smartTitle,
   capitalize,
+  getTimeDisplay,
 } = globalThis;
 
 // ---- capitalize ----
@@ -259,4 +260,10 @@ test('capitalize handles empty string', () => {
 
 test('capitalize handles single character', () => {
   assert.equal(capitalize('a'), 'A');
+});
+
+test('getTimeDisplay formats hours and minutes with leading zeros', () => {
+  assert.equal(getTimeDisplay(new Date(2026, 11, 7, 9, 5, 0)), '09:05');
+  assert.equal(getTimeDisplay(new Date(2026, 11, 7, 21, 48, 0)), '21:48');
+  assert.equal(getTimeDisplay(new Date(2026, 11, 7, 0, 0, 0)), '00:00');
 });

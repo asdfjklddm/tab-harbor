@@ -7,7 +7,6 @@ const path = require('node:path');
 const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
 const appEntryJs = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 const backgroundJs = fs.readFileSync(path.join(__dirname, 'background.js'), 'utf8');
-const chromeImportJs = fs.readFileSync(path.join(__dirname, 'chrome-tab-groups-import.js'), 'utf8');
 const runtimeJs = fs.readFileSync(path.join(__dirname, 'dashboard-runtime.js'), 'utf8');
 const themeJs = ['theme-math.js', 'theme-palettes.js', 'theme-controls.js']
   .map(file => fs.readFileSync(path.join(__dirname, file), 'utf8')).join('\n');
@@ -129,16 +128,21 @@ test('group close control is icon-only and tab rows expose session save actions'
   assert.match(helperJs, /archive: `<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M845\.312 0\.512H32\.512v1022\.976h958\.976v-876\.8L845\.312 0\.512z/);
 });
 
-test('desk settings separates appearance and feature controls', () => {
+test('desk settings separates controls across five concise tabs with viewport-safe scrolling', () => {
   const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
 
   assert.match(runtimeJs, /class="theme-menu-tabs" role="tablist"/);
-  assert.match(runtimeJs, /data-theme-menu-tab="appearance"[\s\S]*data-theme-menu-tab="features"/);
-  assert.match(runtimeJs, /id="themeMenuAppearancePanel"[\s\S]*id="themeModeOptions"[\s\S]*id="themeOptions"/);
-  assert.match(runtimeJs, /id="themeMenuFeaturesPanel"[\s\S]*data-action="toggle-chrome-tab-groups"[\s\S]*data-action="toggle-hitokoto"[\s\S]*data-action="toggle-sleep-control"[\s\S]*data-action="toggle-close-duplicate-new-tabs"/);
+  assert.match(runtimeJs, /data-theme-menu-tab="appearance"[\s\S]*data-theme-menu-tab="wallpaper"[\s\S]*data-theme-menu-tab="layout"[\s\S]*data-theme-menu-tab="features"[\s\S]*data-theme-menu-tab="general"/);
+  assert.match(runtimeJs, /id="themeMenuAppearancePanel"[\s\S]*id="themeModeOptions"[\s\S]*id="themeOptions"[\s\S]*id="themeTransparencyRange"/);
+  assert.match(runtimeJs, /id="themeMenuWallpaperPanel"[\s\S]*data-action="select-background-type"[\s\S]*id="themeWallpaperOverlayRange"/);
+  assert.match(runtimeJs, /id="themeMenuLayoutPanel"[\s\S]*data-action="toggle-show-greeting"[\s\S]*data-action="toggle-show-clock"[\s\S]*data-action="toggle-show-date"[\s\S]*data-action="toggle-left-pane"[\s\S]*id="themeUiScaleRange"[\s\S]*id="themeShortcutScaleRange"/);
+  assert.match(runtimeJs, /id="themeMenuFeaturesPanel"[\s\S]*data-action="select-search-engine"[\s\S]*data-action="toggle-auto-focus-search"[\s\S]*data-action="toggle-quick-shortcut-open-mode"[\s\S]*data-action="toggle-sleep-control"[\s\S]*data-action="toggle-close-duplicate-new-tabs"/);
+  assert.match(runtimeJs, /id="themeMenuGeneralPanel"[\s\S]*data-action="select-language"[\s\S]*data-action="export-config"[\s\S]*data-action="import-config"/);
   assert.match(runtimeJs, /if \(action === 'select-theme-menu-tab'\)/);
   assert.match(themeJs, /let themeMenuActiveTab = 'appearance';/);
   assert.match(themeJs, /querySelectorAll\('\[data-theme-menu-panel\]'\)/);
+  assert.match(css, /\.theme-menu \{[\s\S]*max-height:/);
+  assert.match(css, /\.theme-menu-panel \{[\s\S]*overflow-y:\s*auto;/);
   assert.match(css, /\.theme-menu-tab \{[\s\S]*border:\s*none;[\s\S]*border-radius:\s*0;/);
 });
 
@@ -205,8 +209,7 @@ test('tab sessions close selected tabs by id after storage save instead of fuzzy
 test('close feedback and saved-session copy use confirmed close results', () => {
   assert.match(runtimeJs, /async function closeSavedSessionSourceTabs\(tabIds = \[\]\) \{[\s\S]*await closeTabsSafely\(tabIds, \{ playSound: false \}\);/);
   assert.match(runtimeJs, /const closedCount = closeResult\.closedCount;[\s\S]{0,500}closedTabsFromGroup/);
-  assert.doesNotMatch(runtimeJs, /const closedCount = group\.isChromeGroup \? closeResult\.closedCount : urls\.length;/);
-  assert.match(runtimeJs, /const closeResult = chromeGroup[\s\S]*toastNoDuplicatesClosed/);
+  assert.match(runtimeJs, /const closeResult = await closeDuplicatesByUrls\(urls, \{ keepOne: true, playSound: false \}\);[\s\S]*toastNoDuplicatesClosed/);
   assert.match(runtimeJs, /if \(action === 'close-all-open-tabs'\) \{[\s\S]{0,200}if \(cardActionInFlight\) return;[\s\S]{0,200}await runWithSuppressedRefresh\(async \(\) => \{[\s\S]{0,1000}const closeResult = await closeTabsByUrlsSafely\(allUrls, \{ playSound: false \}\);[\s\S]{0,1000}toastTabsClosedWithRemaining/);
   assert.match(runtimeJs, /\[tab-harbor\] Could not close all tabs:[\s\S]{0,200}toastTabsCloseFailed/);
   const closeDomainHandler = runtimeJs.slice(
@@ -310,7 +313,6 @@ test('popup group nav fallback is consumed by the shared image fallback pipeline
 test('popup auto-refreshes when tabs and local storage change', () => {
   assert.match(popupJs, /chrome\.tabs\?\.onCreated\?\.addListener\(schedule\)/);
   assert.match(popupJs, /chrome\.tabs\?\.onMoved\?\.addListener\(schedule\)/);
-  assert.match(popupJs, /chrome\.tabGroups\?\.onUpdated\?\.addListener\(schedule\)/);
   assert.match(popupJs, /chrome\.storage\?\.onChanged\?\.addListener\(handlePopupStorageChanged\)/);
   assert.match(popupJs, /const POPUP_REFRESH_KEYS = new Set/);
 });
@@ -451,8 +453,8 @@ test('group order state is always treated as a durable persisted order', () => {
 test('drag preview only reorders top icons and defers card refresh until drop', () => {
   assert.match(appJs, /if \(options\.reorderCards !== false\)/);
   assert.match(appJs, /applyLiveGroupOrder\(previewOrderKeys,\s*\{\s*reorderCards:\s*false/);
-  assert.match(appJs, /async function renderOpenTabsLayout\(\{ rebuildGroups = true, syncChrome = false, patchDom = false, changedGroupKeys = \[\] \} = \{\}\)/);
-  assert.match(appJs, /await renderOpenTabsLayout\(\{[\s\S]*rebuildGroups: true,[\s\S]*syncChrome: true,[\s\S]*patchDom: true,[\s\S]*changedGroupKeys:/);
+  assert.match(appJs, /async function renderOpenTabsLayout\(\{ rebuildGroups = true, patchDom = false, changedGroupKeys = \[\] \} = \{\}\)/);
+  assert.match(appJs, /await renderOpenTabsLayout\(\{[\s\S]*rebuildGroups: true,[\s\S]*patchDom: true,[\s\S]*changedGroupKeys:/);
 });
 
 test('group drag commit reorders cards in place instead of refreshing the whole dashboard', () => {
@@ -461,23 +463,12 @@ test('group drag commit reorders cards in place instead of refreshing the whole 
   assert.match(appJs, /const nextGroupOrder = groupOrderState\.sessionOrder\?\.slice\(\) \|\| domainGroups\.map\(group => String\(group\.domain\)\)/);
   assert.match(appJs, /document\.addEventListener\('pointerup', async \(\) => \{[\s\S]*const moved = dragStartPoint\?\.moved;[\s\S]*const nextGroupOrder = groupOrderState\.sessionOrder\?\.slice\(\) \|\| domainGroups\.map\(group => String\(group\.domain\)\);[\s\S]*clearGroupDragState\(\);[\s\S]*if \(moved\) \{[\s\S]*applyLiveGroupOrder\(nextGroupOrder,\s*\{\s*reorderCards:\s*true,\s*reorderNav:\s*true\s*\}\);[\s\S]*\}[\s\S]*\}\);/);
   assert.match(appJs, /applyLiveGroupOrder\(nextGroupOrder,\s*\{\s*reorderCards:\s*true,\s*reorderNav:\s*true\s*\}\)/);
-  assert.match(appJs, /function suppressChromeTabGroupsImport\(durationMs = 1200\)/);
-  assert.match(appJs, /function syncChromeTabGroupsWithoutImportEcho\(\)/);
   assert.match(appJs, /const ENTRY_ANIMATIONS_CLASS = 'entry-animations-enabled'/);
   assert.match(appJs, /function primeEntryAnimations\(durationMs = 1200\)/);
   assert.match(appJs, /function disableEntryAnimations\(\)/);
   assert.match(appJs, /function buildPersistentGroupOrderWithInsertedGroup\(insertedGroupKey,/);
   assert.match(appJs, /function buildPersistentGroupOrderReplacingKey\(replacementGroupKey, replacedGroupKey\)/);
   assert.match(appJs, /async function persistGroupOrder\(orderKeys = \[\]\)/);
-  assert.match(chromeImportJs, /function findReusableSessionGroupId\(groups, assignments, nativeGroup\)/);
-  assert.match(chromeImportJs, /sessionGroupId = findReusableSessionGroupId\(groups, normalizedState\.assignments, nativeGroup\);/);
-  assert.match(appJs, /function disableChromeTabGroupsImportModeForLocalEdits\(\)/);
-  assert.match(appJs, /function shouldImportChromeGroupsIntoSessionState\(\)/);
-  assert.match(appJs, /setImportMode\(importedCount > 0\);\s*disableChromeTabGroupsImportModeForLocalEdits\(\);\s*window\.__suppressAutoRefreshUntil = Date\.now\(\) \+ 2000;\s*await renderDashboard\(\);/);
-  assert.match(appJs, /if \(!shouldImportChromeGroupsIntoSessionState\(\)\) \{[\s\S]*disableChromeTabGroupsImportModeForLocalEdits\(\);[\s\S]*return;/);
-  assert.match(appJs, /if \(enable && shouldImportChromeGroupsIntoSessionState\(\)\) \{/);
-  assert.match(appJs, /else if \(!enable && typeof reconcileChromeTabGroupImports === 'function'\) \{/);
-  assert.match(appJs, /applyLiveGroupOrder\(nextGroupOrder,\s*\{\s*reorderCards:\s*true,\s*reorderNav:\s*true\s*\}\);\s*await syncChromeTabGroupsWithoutImportEcho\(\);/);
 });
 
 test('session group naming no longer depends on removed chrome import fallback helpers', () => {
@@ -557,10 +548,11 @@ test('theme menu styles and custom background layer are defined', () => {
   assert.match(css, /--workspace-chip-text:/);
   assert.match(css, /--workspace-chip-border:/);
   assert.match(css, /body\s*\{[\s\S]*background-image:\s*var\(--page-custom-background\)/);
-  assert.match(css, /\.header-title-row\s*\{[\s\S]*align-items:\s*center;[\s\S]*gap:\s*18px;[\s\S]*flex-wrap:\s*nowrap;/);
+  assert.match(css, /\.header-title-row\s*\{[\s\S]*align-items:\s*baseline;[\s\S]*gap:\s*10px 18px;[\s\S]*flex-wrap:\s*wrap;/);
   assert.match(css, /\.header-left h1\s*\{[\s\S]*margin-bottom:\s*0;[\s\S]*white-space:\s*nowrap;/);
-  assert.match(css, /\.header-left h1\s*\{[\s\S]*line-height:\s*1;/);
-  assert.match(css, /\.header-left \.date\s*\{[\s\S]*font-size:\s*10px;[\s\S]*line-height:\s*1;[\s\S]*transform:\s*translateY\(1px\);/);
+  assert.match(css, /\.header-left h1\s*\{[\s\S]*font-size:\s*calc\(var\(--ui-font-40\) \* var\(--header-info-scale, 1\)\);/);
+  assert.match(css, /\.header-left \.header-clock\s*\{[\s\S]*font-variant-numeric:\s*tabular-nums;/);
+  assert.match(css, /\.header-left \.date\s*\{[\s\S]*font-size:\s*calc\(var\(--ui-font-10\) \* var\(--header-info-scale, 1\)\);/);
   assert.match(css, /\.header-theme-trigger\s*\{/);
   assert.match(css, /\.group-nav-tools\s*\{/);
   assert.match(css, /\.header-theme-trigger::after\s*\{/);
@@ -929,13 +921,13 @@ test('todo list and tab chips expose drag handles with drag-state styling', () =
   assert.match(appJs, /let requiresOpenTabsRebuild = true;/);
   assert.match(appJs, /requiresOpenTabsRebuild = !pageChipPlaceholderEl;/);
   assert.match(appJs, /clearPageChipDragState\(\{ removeNode: requiresOpenTabsRebuild \}\)/);
-  assert.match(appJs, /if \(!requiresOpenTabsRebuild\) \{[\s\S]*finish-local-reorder-commit[\s\S]*await syncChromeTabGroupsWithoutImportEcho\(\);/);
+  assert.match(appJs, /if \(!requiresOpenTabsRebuild\) \{[\s\S]*finish-local-reorder-commit/);
   assert.match(appJs, /document\.addEventListener\('pointercancel', async \(e\) => \{/);
   assert.match(appJs, /function startPageChipDragVisuals\(\)/);
   assert.match(appJs, /pageChipDragState\.lastResolvedDropTarget = \{/);
   assert.match(appJs, /const stickyTarget = pageChipDragState\.lastResolvedDropTarget;/);
   assert.match(appJs, /create-group-save-group-order/);
-  assert.match(appJs, /disableChromeTabGroupsImportModeForLocalEdits\(\);[\s\S]*changedGroupKeys\.add\(sourceGroupKey\);/);
+  assert.match(appJs, /changedGroupKeys\.add\(sourceGroupKey\);/);
   assert.match(appJs, /buildPersistentGroupOrderWithInsertedGroup\(createdGroupKey,\s*\{/);
   assert.match(appJs, /await persistGroupOrder\(nextGroupOrder\);/);
   assert.match(appJs, /if \(!movedGroup\.targetWasManualGroup\) \{[\s\S]*buildPersistentGroupOrderReplacingKey\(movedGroup\.groupKey, targetGroupKey\)/);
@@ -1126,29 +1118,8 @@ test('saved session restore supports both current-window and new-window modes', 
   assert.match(runtimeJs, /const opened = await openSavedTabsInCurrentWindow\(\[\{ url: tabUrl \}]\);/);
   assert.match(runtimeJs, /scheduleRestoredSessionBackgroundDiscards\(opened\.backgroundTabDiscards\);/);
   assert.match(sessionManagerJs, /runtime\.restoreSavedTabToBrowser/);
-  // Saved sessions re-create native Chrome groups (fresh groups with the
-  // recorded title/color, ordered tabs) after the tabs are opened.
-  assert.match(runtimeJs, /const \{ state: nextSessionGroups, chromeGroupPlans \} = runtimeCreateRestoredSessionGroups\(\{/);
-  assert.match(runtimeJs, /await restoreChromeGroupsForSession\(chromeGroupPlans, windowId\);/);
-  assert.match(runtimeJs, /async function restoreChromeGroupsForSession\(plans, windowId\) \{/);
-  assert.match(runtimeJs, /groupId = await chrome\.tabs\.group\(groupOptions\);/);
-  // Chrome creates the fresh group in the CALLER's window by default, which
-  // would drag tabs created in the restore target window across windows;
-  // createProperties.windowId pins the new group to the target window so a
-  // new-window restore keeps chrome-group tabs in place with the other tabs.
-  assert.match(runtimeJs, /const groupOptions = windowId != null\s*\? \{ tabIds: planTabIds, createProperties: \{ windowId: Number\(windowId\) \} \}\s*: \{ tabIds: planTabIds \};/);
-  assert.match(runtimeJs, /groupId = await chrome\.tabs\.group\(groupOptions\);/);
-  assert.match(runtimeJs, /await chrome\.tabGroups\.update\(groupId, \{/);
-  assert.match(runtimeJs, /reorderGroupedTabs\(groupId, planTabIds\.map\(String\), windowId\)/);
-  // A group may be created but fail its metadata write. That partial success
-  // reaches the session manager instead of being lost in a console warning.
-  assert.match(runtimeJs, /chromeGroupRestore = await restoreChromeGroupsForSession\(chromeGroupPlans, windowId\);/);
+  assert.match(runtimeJs, /const \{ state: nextSessionGroups \} = runtimeCreateRestoredSessionGroups\(\{/);
   assert.match(runtimeJs, /scheduleRestoredSessionBackgroundDiscards\(backgroundTabDiscards\);/);
-  assert.match(runtimeJs, /result\.failures\.push\(\{ stage: 'metadata', groupId: Number\(groupId\), title, tabIds: planTabIds \}\);/);
-  assert.match(sessionManagerJs, /toastSessionRestoredWithGroupWarning/);
-  assert.match(sessionManagerJs, /toastSessionRestoredWithGroupCreateWarning/);
-  assert.match(sessionManagerJs, /toastSessionRestoredWithGroupMetadataWarning/);
-  assert.match(sessionManagerJs, /toastSessionRestoredWithGroupOrderWarning/);
 });
 
 test('saved tabs top nav supports icon and name display modes', () => {
@@ -1363,28 +1334,12 @@ test('popup scrolls inside panels only, never the document', () => {
   assert.match(popupJs, /popup-tab-close-btn\.is-loading'\)\) return;/);
   // Deduplicating tabs re-renders the open-tabs area immediately instead of
   // leaving stale duplicate chips until the next event-driven refresh.
-  // Chrome-group cards dedup within their own tab set (C12); regular cards
-  // keep the URL-wide path. Each branch gets its own assertion — a single
-  // alternation would also match a version that dropped the C12 scoping.
-  assert.match(runtimeJs, /if \(action === 'dedup-keep-one'\) \{[\s\S]*await closeDuplicatesInSelection\(chromeTabIds, \{ playSound: false \}\)[\s\S]*playCloseSound\(\);[\s\S]*await renderDashboard\(\);/);
   assert.match(runtimeJs, /if \(action === 'dedup-keep-one'\) \{[\s\S]*await closeDuplicatesByUrls\(urls, \{ keepOne: true, playSound: false \}\)[\s\S]*playCloseSound\(\);[\s\S]*await renderDashboard\(\);/);
-  // Cards can merge all their tabs into one native Chrome tab group; the
-  // section header reuses the action with scope="all" to group every card.
-  assert.match(runtimeJs, /data-action="group-card-tabs" data-domain-id="\$\{stableId\}"/);
-  assert.match(runtimeJs, /if \(action === 'group-card-tabs'\) \{[\s\S]*const scope = actionEl\.dataset\.scope \|\| '';[\s\S]*const label = scope === 'all'[\s\S]*getGroupDisplayLabel\(group\);[\s\S]*await mergeTabsIntoChromeGroup\(tabIds, \{ title: label, color \}\)/);
-  assert.match(i18nJs, /groupCardTabsLabel: 'Merge into Chrome group'/);
-  assert.match(i18nJs, /groupCardTabsLabel: '合并为 Chrome 标签组'/);
-  assert.match(i18nJs, /toastGroupCreated: 'Created Chrome tab group'/);
-  assert.match(i18nJs, /toastGroupCreated: '已创建 Chrome 标签组'/);
   // Renamed group labels reach the popup; grouping uses the primary domain.
   assert.match(popupJs, /GROUP_LABEL_OVERRIDES_KEY/);
   assert.match(popupJs, /popupState\.groupLabelOverrides\[group\.domain\]/);
   assert.match(popupJs, /popupIcons\.getPrimaryDomain \? popupIcons\.getPrimaryDomain\(hostname\) : hostname/);
-  // Popup recognizes live user Chrome groups first, while the session-only
-  // mirror map keeps dashboard-created domain mirrors out of those cards.
-  assert.match(popupJs, /const CHROME_GROUP_SESSION_MAP_KEY = 'chromeTabGroupsSessionMap';/);
-  assert.match(popupJs, /!managedChromeGroupIds\.has\(nativeGroupId\)/);
-  assert.match(popupJs, /const mergedGroups = \[\.\.\.nativeChromeGroups, \.\.\.sessionGroupsList, \.\.\.sortedAutomatic\];/);
+  assert.match(popupJs, /const mergedGroups = \[\.\.\.sessionGroupsList, \.\.\.sortedAutomatic\];/);
   assert.match(popupJs, /ungroupedTabs\.length > 0/);
   // A failed refresh keeps the previous snapshot instead of rejecting.
   assert.match(popupJs, /console\.warn\('\[tab-harbor popup\] refresh failed:'/);
@@ -1472,29 +1427,10 @@ test('dashboard auto-refreshes when tabs change via background message', () => {
   assert.match(appJs, /__tabRefreshTimeout/);
 });
 
-test('closing duplicate Tab Harbor tabs rerenders without dropping chrome tab group mode', () => {
+test('closing duplicate Tab Harbor tabs rerenders cleanly', () => {
   assert.match(
     runtimeJs,
     /if \(action === 'close-tabout-dupes'\) \{[\s\S]*window\.__suppressAutoRefreshUntil = Date\.now\(\) \+ 2000;[\s\S]*await closeTabOutDupes\(\);[\s\S]*await renderDashboard\(\);[\s\S]*window\.__suppressAutoRefreshUntil = 0;[\s\S]*updateBackToTopVisibility\(\);/
-  );
-});
-
-test('chrome tab group mode stays active while the toggle is on', () => {
-  assert.match(
-    runtimeJs,
-    /async function applyChromeTabGroupsToggle\(nextEnabled\) \{[\s\S]*chromeTabGroupsEnabled = enable;[\s\S]*if \(typeof setImportMode === 'function'\) setImportMode\(importedCount > 0\);[\s\S]*await renderDashboard\(\);/
-  );
-  assert.doesNotMatch(
-    runtimeJs,
-    /applyChromeTabGroupsToggle[\s\S]*setImportMode\(false\)/
-  );
-  assert.doesNotMatch(
-    runtimeJs,
-    /scheduleChromeTabGroupsImport[\s\S]*setImportMode\(false\)/
-  );
-  assert.doesNotMatch(
-    runtimeJs,
-    /initializeDashboardRuntime[\s\S]*setImportMode\(false\)/
   );
 });
 
@@ -1528,29 +1464,28 @@ test('discard tab supports per-chip, group-level, and global sleep-all with gate
   assert.match(css, /\.page-chip--discarded\s\.chip-text\s*\{[\s\S]*text-decoration:\s*line-through;/);
 });
 
-test('theme menu keeps chrome tab groups above hitokoto and uses left-aligned toggles', () => {
+test('theme menu exposes configurable header greeting, clock, date, size, and position controls', () => {
+  assert.match(html, /id="headerLeft"/);
+  assert.match(html, /id="headerTitleRow"/);
+  assert.match(html, /id="clockDisplay"/);
+  assert.doesNotMatch(html, /id="hitokoto"/);
+  assert.doesNotMatch(html, /chrome-tab-groups-sync\.js|chrome-tab-groups-import\.js/);
+
   assert.match(
     runtimeJs,
-    /<label class="theme-menu-toggle-label theme-menu-toggle-button-row">[\s\S]*data-action="toggle-chrome-tab-groups"[\s\S]*theme-menu-label theme-menu-toggle-text[\s\S]*Chrome tab groups[\s\S]*<\/label>[\s\S]*<label class="theme-menu-toggle-label theme-menu-toggle-button-row">[\s\S]*data-action="toggle-hitokoto"[\s\S]*theme-menu-label theme-menu-toggle-text[\s\S]*一言/
+    /<label class="theme-menu-toggle-label theme-menu-toggle-button-row">[\s\S]*data-action="toggle-show-greeting"[\s\S]*data-action="toggle-show-clock"[\s\S]*data-action="toggle-show-date"[\s\S]*id="themeHeaderInfoScaleRange"[\s\S]*data-action="select-header-info-align"[\s\S]*data-action="select-header-info-placement"/
   );
+  assert.match(runtimeJs, /function syncHeaderInfoDisplay\(\)/);
+  assert.match(runtimeJs, /function startHeaderClockTicker\(\)/);
+  assert.doesNotMatch(runtimeJs, /toggle-hitokoto|toggle-chrome-tab-groups/);
 
   const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  assert.match(css, /\.header-title-row\[data-header-align="center"\]/);
+  assert.match(css, /\.header-left\[data-header-placement="below-search"\] \.header-title-row/);
+  assert.match(css, /\.header-left \.header-clock/);
+  assert.match(css, /var\(--header-info-scale, 1\)/);
   assert.match(css, /\.theme-menu-toggle-text\s*\{[\s\S]*padding-top:\s*0;[\s\S]*flex:\s*1 1 auto;/);
   assert.match(css, /\.theme-menu-toggle-button-row\s*\{[\s\S]*cursor:\s*default;/);
-});
-
-test('hitokoto uses cached text and refreshes in the background without blocking dashboard render', () => {
-  assert.match(runtimeJs, /const HITOKOTO_CACHE_KEY = 'hitokotoCache';/);
-  assert.match(runtimeJs, /function renderCachedHitokoto\(/);
-  assert.match(runtimeJs, /function refreshHitokotoInBackground\(/);
-  assert.match(runtimeJs, /function warmHitokotoCacheInBackground\(/);
-  assert.match(runtimeJs, /renderCachedHitokoto\(hitokotoTextEl, hitokotoFromEl\);[\s\S]*void warmHitokotoCacheInBackground\(\);/);
-
-  const renderStaticDashboardBody = runtimeJs.match(
-    /async function renderStaticDashboard\(\) \{([\s\S]*?)\n\}\n\nasync function renderDashboard/
-  )?.[1] || '';
-  assert.doesNotMatch(renderStaticDashboardBody, /await fetchHitokoto/);
-  assert.doesNotMatch(renderStaticDashboardBody, /refreshHitokotoInBackground/);
 });
 
 test('footer open-tabs count matches the listed tabs, excluding Tab Harbor and browser pages', () => {

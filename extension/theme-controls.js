@@ -19,6 +19,14 @@ const {
   reorderSubsetByIds: themeReorderSubsetByIds,
 } = globalThis.TabOutListOrder || {};
 
+const THEME_MENU_TAB_ORDER = ['appearance', 'wallpaper', 'layout', 'features', 'general'];
+const VALID_THEME_MENU_TABS = new Set(THEME_MENU_TAB_ORDER);
+
+function normalizeThemeMenuTab(tabId) {
+  const value = String(tabId || '');
+  return VALID_THEME_MENU_TABS.has(value) ? value : 'appearance';
+}
+
 let themeMenuOpen = false;
 let themeMenuActiveTab = 'appearance';
 let shortcutEditorState = {
@@ -67,6 +75,8 @@ const SAVED_SESSION_RESTORE_MODE_ORDER = ['current-window', 'new-window'];
 const SAVED_SESSION_NAV_DISPLAY_MODE_ORDER = ['icon', 'name'];
 const QUICK_SHORTCUT_OPEN_MODE_ORDER = ['new-tab', 'current-tab'];
 const QUICK_SHORTCUT_COLS_ORDER = ['auto', '4', '5'];
+const HEADER_INFO_ALIGN_ORDER = ['left', 'center', 'right'];
+const HEADER_INFO_PLACEMENT_ORDER = ['above-search', 'below-search'];
 const SEARCH_ENGINE_PRESETS = {
   google: { name: 'Google', url: 'https://www.google.com/search?q=' },
   bing: { name: 'Bing', url: 'https://www.bing.com/search?q=' },
@@ -88,6 +98,8 @@ const VALID_SAVED_SESSION_RESTORE_MODES = new Set(SAVED_SESSION_RESTORE_MODE_ORD
 const VALID_SAVED_SESSION_NAV_DISPLAY_MODES = new Set(SAVED_SESSION_NAV_DISPLAY_MODE_ORDER);
 const VALID_QUICK_SHORTCUT_OPEN_MODES = new Set(QUICK_SHORTCUT_OPEN_MODE_ORDER);
 const VALID_QUICK_SHORTCUT_COLS = new Set(QUICK_SHORTCUT_COLS_ORDER);
+const VALID_HEADER_INFO_ALIGNS = new Set(HEADER_INFO_ALIGN_ORDER);
+const VALID_HEADER_INFO_PLACEMENTS = new Set(HEADER_INFO_PLACEMENT_ORDER);
 const VALID_SEARCH_ENGINES = new Set(SEARCH_ENGINE_ORDER);
 const THEME_MODE_LABEL_KEYS = {
   system: 'themeModeSystem',
@@ -113,7 +125,12 @@ let themePreferences = {
   surfaceOpacity: 14,
   uiScale: 100,
   shortcutScale: 100,
-  hitokotoEnabled: true,
+  showGreeting: true,
+  showDate: true,
+  showClock: true,
+  headerInfoScale: 100,
+  headerInfoAlign: 'left',
+  headerInfoPlacement: 'above-search',
   sleepControlEnabled: false,
   closeDuplicateNewTabsEnabled: false,
   autoFocusSearchEnabled: true,
@@ -167,6 +184,12 @@ function normalizeThemePreferences(input) {
   const shortcutScale = Number.isFinite(rawShortcutScale)
     ? Math.min(130, Math.max(100, Math.round(rawShortcutScale)))
     : 100;
+  const rawHeaderInfoScale = Number(next.headerInfoScale);
+  const headerInfoScale = Number.isFinite(rawHeaderInfoScale)
+    ? Math.min(160, Math.max(70, Math.round(rawHeaderInfoScale)))
+    : 100;
+  const rawHeaderInfoAlign = String(next.headerInfoAlign || 'left');
+  const rawHeaderInfoPlacement = String(next.headerInfoPlacement || 'above-search');
   const rawSavedSessionRestoreMode = String(next.savedSessionRestoreMode || 'new-window');
   const rawSavedSessionNavDisplayMode = String(next.savedSessionNavDisplayMode || 'name');
   const rawQuickShortcutOpenMode = String(next.quickShortcutOpenMode || 'new-tab');
@@ -212,7 +235,12 @@ function normalizeThemePreferences(input) {
     surfaceOpacity,
     uiScale,
     shortcutScale,
-    hitokotoEnabled: next.hitokotoEnabled !== false,
+    showGreeting: next.showGreeting !== false,
+    showDate: next.showDate !== false,
+    showClock: next.showClock !== false,
+    headerInfoScale,
+    headerInfoAlign: VALID_HEADER_INFO_ALIGNS.has(rawHeaderInfoAlign) ? rawHeaderInfoAlign : 'left',
+    headerInfoPlacement: VALID_HEADER_INFO_PLACEMENTS.has(rawHeaderInfoPlacement) ? rawHeaderInfoPlacement : 'above-search',
     sleepControlEnabled: next.sleepControlEnabled === true,
     closeDuplicateNewTabsEnabled: next.closeDuplicateNewTabsEnabled === true,
     autoFocusSearchEnabled: next.autoFocusSearchEnabled !== false,
@@ -461,15 +489,17 @@ function computeThemeMaterialVars(preferences = themePreferences) {
   return { ...result, ...themeMath.computeWallpaperOverlayVars(preferences) };
 }
 
-function computeThemeSizeVars({ uiScale = 100, shortcutScale = 100 } = {}) {
+function computeThemeSizeVars({ uiScale = 100, shortcutScale = 100, headerInfoScale = 100 } = {}) {
   const normalizedUiScale = Math.min(120, Math.max(100, Math.round(Number(uiScale) || 100)));
   const normalizedShortcutScale = Math.min(130, Math.max(100, Math.round(Number(shortcutScale) || 100)));
+  const normalizedHeaderInfoScale = Math.min(160, Math.max(70, Math.round(Number(headerInfoScale) || 100)));
   const shortcutRatio = normalizedShortcutScale / 100;
   const scaledFont = basePx => `${Math.round(basePx * normalizedUiScale) / 100}px`;
 
   return {
     '--ui-scale': String(normalizedUiScale / 100),
     '--shortcut-scale': String(shortcutRatio),
+    '--header-info-scale': String(normalizedHeaderInfoScale / 100),
     '--ui-font-8': scaledFont(8),
     '--ui-font-9': scaledFont(9),
     '--ui-font-10': scaledFont(10),
@@ -529,6 +559,23 @@ function applyThemePreferences() {
     quickTabsList.classList.toggle('is-fixed-cols-4', normalized.quickShortcutCols === '4');
     quickTabsList.classList.toggle('is-fixed-cols-5', normalized.quickShortcutCols === '5');
   }
+
+  const headerLeft = document.getElementById?.('headerLeft') || document.querySelector?.('.header-left');
+  if (headerLeft) {
+    headerLeft.dataset.headerPlacement = normalized.headerInfoPlacement;
+  }
+  const headerTitleRow = document.getElementById?.('headerTitleRow') || document.querySelector?.('.header-title-row');
+  if (headerTitleRow) {
+    headerTitleRow.dataset.headerAlign = normalized.headerInfoAlign;
+    const anyVisible = normalized.showGreeting || normalized.showClock || normalized.showDate;
+    headerTitleRow.hidden = !anyVisible;
+  }
+  const greetingEl = document.getElementById?.('greeting');
+  if (greetingEl) greetingEl.hidden = !normalized.showGreeting;
+  const clockEl = document.getElementById?.('clockDisplay');
+  if (clockEl) clockEl.hidden = !normalized.showClock;
+  const dateEl = document.getElementById?.('dateDisplay');
+  if (dateEl) dateEl.hidden = !normalized.showDate;
 
   const isImage = normalized.backgroundType === 'image' && normalized.customBackground;
   const isVideo = normalized.backgroundType === 'video';
@@ -668,7 +715,7 @@ function renderThemeMenu() {
 
   trigger.setAttribute('aria-expanded', String(themeMenuOpen));
   panel.hidden = !themeMenuOpen;
-  const activeThemeMenuTab = themeMenuActiveTab === 'features' ? 'features' : 'appearance';
+  const activeThemeMenuTab = normalizeThemeMenuTab(themeMenuActiveTab);
   transparencyRange.value = String(themePreferences.surfaceOpacity);
   transparencyValue.textContent = `${themePreferences.surfaceOpacity}%`;
   uiScaleRange.value = String(themePreferences.uiScale);
@@ -719,14 +766,38 @@ function renderThemeMenu() {
     const isActive = item.dataset.themeMenuTab === activeThemeMenuTab;
     item.classList.toggle('is-active', isActive);
     item.setAttribute('aria-selected', String(isActive));
+    item.setAttribute('tabindex', isActive ? '0' : '-1');
   });
 
-  const autoFocusSwitch = panel.querySelector('[data-action="toggle-auto-focus-search"]');
-  if (autoFocusSwitch) {
-    const autoFocusEnabled = themePreferences.autoFocusSearchEnabled !== false;
-    autoFocusSwitch.classList.toggle('is-active', autoFocusEnabled);
-    autoFocusSwitch.setAttribute('aria-pressed', String(autoFocusEnabled));
+  const toggleSyncList = [
+    ['toggle-auto-focus-search', themePreferences.autoFocusSearchEnabled !== false],
+    ['toggle-show-greeting', themePreferences.showGreeting !== false],
+    ['toggle-show-clock', themePreferences.showClock !== false],
+    ['toggle-show-date', themePreferences.showDate !== false],
+  ];
+  for (const [actionName, isEnabled] of toggleSyncList) {
+    const toggleBtn = panel.querySelector(`[data-action="${actionName}"]`);
+    if (toggleBtn) {
+      toggleBtn.classList.toggle('is-active', isEnabled);
+      toggleBtn.setAttribute('aria-pressed', String(isEnabled));
+    }
   }
+
+  const headerInfoScaleRange = document.getElementById('themeHeaderInfoScaleRange');
+  const headerInfoScaleValue = document.getElementById('themeHeaderInfoScaleValue');
+  if (headerInfoScaleRange) headerInfoScaleRange.value = String(themePreferences.headerInfoScale);
+  if (headerInfoScaleValue) headerInfoScaleValue.textContent = `${themePreferences.headerInfoScale}%`;
+
+  panel.querySelectorAll('[data-action="select-header-info-align"]').forEach(btn => {
+    const isActive = btn.dataset.align === themePreferences.headerInfoAlign;
+    btn.classList.toggle('is-active', isActive);
+    btn.setAttribute('aria-pressed', String(isActive));
+  });
+  panel.querySelectorAll('[data-action="select-header-info-placement"]').forEach(btn => {
+    const isActive = btn.dataset.placement === themePreferences.headerInfoPlacement;
+    btn.classList.toggle('is-active', isActive);
+    btn.setAttribute('aria-pressed', String(isActive));
+  });
 
   syncThemeMenuWallpaperControls(panel);
 }
@@ -2340,6 +2411,7 @@ globalThis.TabOutThemeControls = {
   BACKGROUND_TYPE_ORDER,
   COLOR_SOURCE_ORDER,
   SEARCH_ENGINE_PRESETS,
+  THEME_MENU_TAB_ORDER,
   VIDEO_PLAYBACK_ORDER,
   buildSearchUrlForQuery,
   filterRealTabs,
@@ -2356,6 +2428,7 @@ globalThis.TabOutThemeControls = {
   loadThemePreferences,
   normalizeShortcutUrl,
   normalizeQuickShortcuts,
+  normalizeThemeMenuTab,
   normalizeThemePreferences,
   removeQuickShortcutById,
   saveSavedSessionNavDisplayMode,

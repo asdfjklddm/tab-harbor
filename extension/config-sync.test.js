@@ -64,8 +64,6 @@ test('exportConfig returns the complete versioned configuration with custom icon
     groupLabelOverrides: { g1: 'Work' },
     savedTabSessionOrder: ['session-1'],
     savedTabSessionCollapsedState: { 'session-1': true },
-    chromeTabGroupsEnabled: true,
-    importedChromeSessionGroups: { entries: [] },
     deferredTriggerPosition: { top: 120 },
   };
 

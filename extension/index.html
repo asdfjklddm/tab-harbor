@@ -58,18 +58,16 @@
         <span class="dashboard-splitter-rail" aria-hidden="true"></span>
       </div>
 
-      <!-- RIGHT RAIL: greeting + date -->
+      <!-- RIGHT RAIL: greeting + clock + date -->
       <header class="page-header">
-        <div class="header-left">
-          <div class="header-title-row">
-            <!-- "Good afternoon" — written by getGreeting() in app.js -->
+        <div class="header-left" id="headerLeft">
+          <div class="header-title-row" id="headerTitleRow">
+            <!-- "Good afternoon" — written by getGreeting() in ui-helpers.js -->
             <h1 id="greeting"></h1>
-            <!-- "Friday, April 4, 2026" — written by getDateDisplay() in app.js -->
+            <!-- "18:45" — written by getTimeDisplay() in ui-helpers.js -->
+            <div class="header-clock" id="clockDisplay"></div>
+            <!-- "Friday, April 4, 2026" — written by getDateDisplay() in ui-helpers.js -->
             <div class="date" id="dateDisplay"></div>
-          </div>
-          <div class="hitokoto" id="hitokoto" style="display:none" aria-live="polite" role="note">
-            <span class="hitokoto-text" id="hitokotoText"></span>
-            <span class="hitokoto-from" id="hitokotoFrom"></span>
           </div>
           <form class="header-search" id="headerSearchForm">
             <label class="header-search-label" for="headerSearchInput">Search the web</label>
@@ -391,8 +389,6 @@
   <script src="theme-controls.js"></script>
   <script src="config-sync.js"></script>
   <script src="drawer-manager.js"></script>
-  <script src="chrome-tab-groups-import.js"></script>
-  <script src="chrome-tab-groups-sync.js"></script>
   <script src="pane-split.js"></script>
   <script src="dashboard-runtime.js"></script>
 
