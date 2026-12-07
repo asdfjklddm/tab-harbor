@@ -513,7 +513,7 @@
       savedSessionNavDisplayModeName: '分组名称',
       sleepControlLabel: '手动休眠控制',
       closeDuplicateNewTabsLabel: '自动关闭重复 Tab Harbor',
-      autoFocusSearchLabel: '新标签页自动聚焦搜索框',
+      autoFocusSearchLabel: '自动定位到搜索框',
       chromeGroupPlaceholder: '加载中…',
       groupCardTabsLabel: '合并为 Chrome 标签组',
       mergeAllGroupTitle: '打开的标签页 ({count})',
@@ -664,6 +664,7 @@
     'Homepages': '主页',
     'Resize left and right columns': '拖动调整左右栏宽度比例',
     'Show left column': '显示左栏',
+    'Auto-focus search on new tab': '自动定位到搜索框',
   };
 
   function i18nFormat(template, vars = {}) {

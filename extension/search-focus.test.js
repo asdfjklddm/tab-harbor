@@ -60,3 +60,52 @@ test('shouldAutoFocusSearchField: contenteditable → do not steal', () => {
   doc.activeElement = { tagName: 'DIV', isContentEditable: true };
   assert.equal(fn(), false);
 });
+
+test('focusSearchFieldOnForeground & scheduleSearchFocusVerification: respect autoFocusSearchEnabled === false', () => {
+  const harnessCode = [
+    'const SEARCH_FOCUS_RETRY_DELAYS_MS = [150, 400];',
+    'let searchFocusRetryTimer = null;',
+    'let searchFocusRetryAttempt = 0;',
+    'let searchSuggestionsFocusGuardUntil = 0;',
+    extractFn(runtimeJs, 'shouldAutoFocusSearchField'),
+    extractFn(runtimeJs, 'isAutoFocusSearchEnabled'),
+    extractFn(runtimeJs, 'focusSearchFieldOnForeground'),
+    extractFn(runtimeJs, 'scheduleSearchFocusVerification'),
+    'return { isAutoFocusSearchEnabled, focusSearchFieldOnForeground, scheduleSearchFocusVerification };',
+  ].join('\n');
+
+  let focusCalls = 0;
+  let scheduledTimers = 0;
+  const mockInput = { focus() { focusCalls += 1; } };
+  const mockDoc = { activeElement: null };
+  const themePreferences = { autoFocusSearchEnabled: false };
+  const mockStorage = { getItem: () => '1' };
+
+  const helpers = new Function(
+    'document',
+    'themePreferences',
+    'localStorage',
+    'getSearchSuggestionsInput',
+    'setTimeout',
+    'clearTimeout',
+    harnessCode,
+  )(
+    mockDoc,
+    themePreferences,
+    mockStorage,
+    () => mockInput,
+    () => { scheduledTimers += 1; return 1; },
+    () => {},
+  );
+
+  assert.equal(helpers.isAutoFocusSearchEnabled(), false);
+  helpers.focusSearchFieldOnForeground();
+  helpers.scheduleSearchFocusVerification();
+  assert.equal(focusCalls, 0);
+  assert.equal(scheduledTimers, 0);
+
+  themePreferences.autoFocusSearchEnabled = true;
+  assert.equal(helpers.isAutoFocusSearchEnabled(), true);
+  helpers.focusSearchFieldOnForeground();
+  assert.equal(focusCalls, 1);
+});

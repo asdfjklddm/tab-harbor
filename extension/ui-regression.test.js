@@ -636,10 +636,12 @@ test('theme menu styles and custom background layer are defined', () => {
   assert.match(html, /id="headerSearchSuggestions"/);
   assert.match(html, /id="headerSearchSuggestionsHint"/);
   assert.match(html, /<script src="search-suggestions\.js"><\/script>/);
-  // New-tab focus workaround: the redirect script is the first script in head
-  // and the search input carries autofocus for the post-redirect load.
+  // New-tab focus workaround: the redirect script runs before dashboard scripts
+  // and gates both ?focus=1 self-navigation and early DOMContentLoaded focus on
+  // tabHarborAutoFocusSearch, without unconditional static `autofocus` in HTML.
   assert.match(html, /<script src="focus-redirect\.js"><\/script>[\s\S]*<link rel="preconnect"/);
-  assert.match(html, /id="headerSearchInput"[\s\S]*autofocus>/);
+  assert.doesNotMatch(html, /id="headerSearchInput"[^>]*\bautofocus\b/);
+  assert.match(runtimeJs, /function isAutoFocusSearchEnabled\(\)/);
   assert.match(runtimeJs, /function isTabHarborNewTabUrl\(/);
   // The duplicate count and close-extras banner must recognize the new-tab URL
   // of every supported browser (Chrome and Edge), or tabs keep their native

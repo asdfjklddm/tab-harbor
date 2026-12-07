@@ -721,6 +721,13 @@ function renderThemeMenu() {
     item.setAttribute('aria-selected', String(isActive));
   });
 
+  const autoFocusSwitch = panel.querySelector('[data-action="toggle-auto-focus-search"]');
+  if (autoFocusSwitch) {
+    const autoFocusEnabled = themePreferences.autoFocusSearchEnabled !== false;
+    autoFocusSwitch.classList.toggle('is-active', autoFocusEnabled);
+    autoFocusSwitch.setAttribute('aria-pressed', String(autoFocusEnabled));
+  }
+
   syncThemeMenuWallpaperControls(panel);
 }
 
@@ -2223,9 +2230,18 @@ document.addEventListener('click', (e) => {
   }
 });
 
+function syncAutoFocusSearchMirror(enabled) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('tabHarborAutoFocusSearch', enabled ? '1' : '0');
+    }
+  } catch { /* ignore */ }
+}
+
 async function loadThemePreferences() {
   const stored = await chrome.storage.local.get(THEME_PREFERENCES_KEY);
   themePreferences = normalizeThemePreferences(stored[THEME_PREFERENCES_KEY]);
+  syncAutoFocusSearchMirror(themePreferences.autoFocusSearchEnabled !== false);
   syncSystemThemeSubscription();
   applyThemePreferences();
   renderThemeMenu();
@@ -2286,6 +2302,7 @@ function saveThemePreferences(nextPreferences) {
     }
     await chrome.storage.local.set({ [THEME_PREFERENCES_KEY]: next });
     themePreferences = next;
+    syncAutoFocusSearchMirror(themePreferences.autoFocusSearchEnabled !== false);
     syncSystemThemeSubscription();
     applyThemePreferences();
     renderThemeMenu();
@@ -2304,6 +2321,7 @@ if (globalThis.chrome?.storage?.onChanged) {
     const next = normalizeThemePreferences(changes[THEME_PREFERENCES_KEY].newValue);
     if (JSON.stringify(next) === JSON.stringify(themePreferences)) return;
     themePreferences = next;
+    syncAutoFocusSearchMirror(themePreferences.autoFocusSearchEnabled !== false);
     syncSystemThemeSubscription();
     applyThemePreferences();
     renderThemeMenu();

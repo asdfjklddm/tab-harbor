@@ -11,7 +11,7 @@ const path = require('node:path');
 
 const code = fs.readFileSync(path.join(__dirname, 'focus-redirect.js'), 'utf8');
 
-function runRedirect({ search = '', pathname = '/index.html', hash = '' }) {
+function runRedirect({ search = '', pathname = '/index.html', hash = '', storage = {}, doc = undefined }) {
   let replacedWith = null;
   const location = {
     search,
@@ -21,8 +21,13 @@ function runRedirect({ search = '', pathname = '/index.html', hash = '' }) {
       replacedWith = target;
     },
   };
-  const fn = new Function('location', code);
-  fn(location);
+  const localStorage = {
+    getItem(key) {
+      return Object.prototype.hasOwnProperty.call(storage, key) ? storage[key] : null;
+    },
+  };
+  const fn = new Function('location', 'localStorage', 'document', code);
+  fn(location, localStorage, doc);
   return replacedWith;
 }
 
@@ -39,4 +44,56 @@ test('focus-redirect: ?focus=1 already present → does nothing', () => {
 test('focus-redirect: ?focus=1 with other params → does nothing', () => {
   const target = runRedirect({ search: '?a=1&focus=1', pathname: '/index.html', hash: '' });
   assert.equal(target, null);
+});
+
+test('focus-redirect: auto-focus disabled → skips redirect and skips DOMContentLoaded focus', () => {
+  let listenerRegistered = false;
+  let focusCalled = false;
+  const doc = {
+    activeElement: null,
+    getElementById() {
+      return { focus() { focusCalled = true; } };
+    },
+    addEventListener() {
+      listenerRegistered = true;
+    },
+  };
+  const target = runRedirect({
+    search: '',
+    pathname: '/index.html',
+    storage: { tabHarborAutoFocusSearch: '0' },
+    doc,
+  });
+  assert.equal(target, null);
+  assert.equal(listenerRegistered, false);
+  assert.equal(focusCalled, false);
+});
+
+test('focus-redirect: enabled + ?focus=1 → focuses #headerSearchInput on DOMContentLoaded', () => {
+  let domReadyCb = null;
+  let focusArgs = null;
+  const doc = {
+    activeElement: null,
+    getElementById(id) {
+      if (id !== 'headerSearchInput') return null;
+      return {
+        focus(opts) {
+          focusArgs = opts;
+        },
+      };
+    },
+    addEventListener(event, cb) {
+      if (event === 'DOMContentLoaded') domReadyCb = cb;
+    },
+  };
+  const target = runRedirect({
+    search: '?focus=1',
+    pathname: '/index.html',
+    storage: { tabHarborAutoFocusSearch: '1' },
+    doc,
+  });
+  assert.equal(target, null);
+  assert.equal(typeof domReadyCb, 'function');
+  domReadyCb();
+  assert.deepEqual(focusArgs, { preventScroll: true });
 });

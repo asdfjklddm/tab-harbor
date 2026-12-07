@@ -4287,11 +4287,23 @@ const SEARCH_FOCUS_RETRY_DELAYS_MS = [150, 400, 900, 1800, 3200, 5000];
 let searchFocusRetryTimer = null;
 let searchFocusRetryAttempt = 0;
 
+function isAutoFocusSearchEnabled() {
+  if (typeof themePreferences !== 'undefined' && themePreferences.autoFocusSearchEnabled === false) {
+    return false;
+  }
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage.getItem('tabHarborAutoFocusSearch') === '0') {
+      return false;
+    }
+  } catch { /* ignore */ }
+  return true;
+}
+
 function focusSearchFieldOnForeground() {
   // The auto-focus search toggle (Desk settings → Features) gates all
   // foreground auto-focus, including the window focus / visibilitychange
   // listeners below.
-  if (typeof themePreferences !== 'undefined' && themePreferences.autoFocusSearchEnabled === false) return;
+  if (!isAutoFocusSearchEnabled()) return;
   if (!shouldAutoFocusSearchField()) return;
   const input = getSearchSuggestionsInput();
   if (!input) return;
@@ -4308,7 +4320,9 @@ function scheduleSearchFocusVerification() {
   if (searchFocusRetryTimer) clearTimeout(searchFocusRetryTimer);
   searchFocusRetryTimer = null;
   searchFocusRetryAttempt = 0;
+  if (!isAutoFocusSearchEnabled()) return;
   const verify = () => {
+    if (!isAutoFocusSearchEnabled()) return;
     const input = getSearchSuggestionsInput();
     // The user took over (clicked elsewhere / typed) — stop retrying.
     if (!input || document.activeElement === input) return;
@@ -4319,6 +4333,7 @@ function scheduleSearchFocusVerification() {
     searchFocusRetryAttempt += 1;
     searchFocusRetryTimer = setTimeout(() => {
       searchFocusRetryTimer = null;
+      if (!isAutoFocusSearchEnabled()) return;
       // Re-check right before focusing: if the user has since taken over
       // (keyboard-navigated into another form field or contenteditable), do
       // not yank focus away from them.
@@ -5246,7 +5261,7 @@ function renderWorkspaceThemeTools() {
           </div>
           <div class="theme-menu-section">
             <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
-              <button class="theme-toggle-switch ${(typeof themePreferences !== 'undefined' && themePreferences.autoFocusSearchEnabled) ? 'is-active' : ''}" type="button" data-action="toggle-auto-focus-search" aria-pressed="${(typeof themePreferences !== 'undefined' && themePreferences.autoFocusSearchEnabled) ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('autoFocusSearchLabel') : 'Auto-focus search on new tab'}"></button>
+              <button class="theme-toggle-switch ${(typeof themePreferences === 'undefined' || themePreferences.autoFocusSearchEnabled !== false) ? 'is-active' : ''}" type="button" data-action="toggle-auto-focus-search" aria-pressed="${(typeof themePreferences === 'undefined' || themePreferences.autoFocusSearchEnabled !== false) ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('autoFocusSearchLabel') : 'Auto-focus search on new tab'}"></button>
               <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('autoFocusSearchLabel') : 'Auto-focus search on new tab'}</span>
             </label>
           </div>
@@ -6197,14 +6212,24 @@ document.addEventListener('click', async (e) => {
   }
 
   if (action === 'toggle-auto-focus-search') {
-    const nextEnabled = !(typeof themePreferences !== 'undefined' && themePreferences.autoFocusSearchEnabled);
-    await saveThemePreferences({ autoFocusSearchEnabled: nextEnabled });
-    // Mirror the toggle into localStorage so focus-redirect.js (the first
-    // <head> script, which runs before chrome.storage is readable) can decide
-    // synchronously whether to self-navigate. '0' = off.
+    const nextEnabled = !(typeof themePreferences === 'undefined' || themePreferences.autoFocusSearchEnabled !== false);
+    // Mirror the toggle into localStorage immediately so focus-redirect.js
+    // (the head script that runs before chrome.storage is readable) and any
+    // concurrent focus listeners see the new state right away. '0' = off.
     try {
       localStorage.setItem('tabHarborAutoFocusSearch', nextEnabled ? '1' : '0');
     } catch { /* ignore */ }
+    if (!nextEnabled) {
+      cancelSearchFocusRetryIfInteracting();
+      const searchInput = getSearchSuggestionsInput();
+      if (searchInput) {
+        searchInput.removeAttribute('autofocus');
+        if (document.activeElement === searchInput) {
+          searchInput.blur();
+        }
+      }
+    }
+    await saveThemePreferences({ autoFocusSearchEnabled: nextEnabled });
     const toggleSwitch = document.querySelector('[data-action="toggle-auto-focus-search"]');
     if (toggleSwitch) {
       toggleSwitch.classList.toggle('is-active', nextEnabled);
@@ -8131,6 +8156,15 @@ async function initializeDashboardRuntime() {
       scheduleSearchFocusVerification();
     } else {
       window.addEventListener('load', scheduleSearchFocusVerification, { once: true });
+    }
+  } else {
+    cancelSearchFocusRetryIfInteracting();
+    const searchInput = getSearchSuggestionsInput();
+    if (searchInput) {
+      searchInput.removeAttribute('autofocus');
+      if (document.activeElement === searchInput && !searchInput.value) {
+        searchInput.blur();
+      }
     }
   }
 
