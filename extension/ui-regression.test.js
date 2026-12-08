@@ -821,6 +821,9 @@ test('quick shortcuts support drag reordering with persisted order and drag prev
   assert.match(css, /\.quick-shortcut-card\.is-drag-ghost\s*\{[\s\S]*position:\s*fixed;[\s\S]*height:\s*var\(--drag-height, auto\);[\s\S]*pointer-events:\s*none;/);
   assert.match(css, /\.quick-shortcut-card\.is-drag-ghost \.quick-shortcut-open\s*\{[\s\S]*transform:\s*none;[\s\S]*transition:\s*none;/);
   assert.match(css, /\.quick-shortcut-slot\s*\{[\s\S]*width:\s*var\(--quick-shortcut-card-size\);[\s\S]*min-height:\s*calc\(var\(--quick-shortcut-shell-size\) \+ 16px\);[\s\S]*pointer-events:\s*none;/);
+  assert.match(themeJs, /slotEl\.replaceWith\(draggedEl\)/);
+  assert.match(themeJs, /await saveQuickShortcutOrder\(nextOrderIds\);\s*lastQuickShortcutsRenderKey = '';\s*await renderQuickShortcuts\(\);/);
+  assert.match(themeJs, /document\.addEventListener\('pointercancel', cancelQuickShortcutDrag\)/);
 });
 
 test('quick shortcut add flows keep toast actions clickable and avoid stale duplicate state', () => {

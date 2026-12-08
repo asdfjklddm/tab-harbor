@@ -1349,7 +1349,15 @@ function ensureQuickShortcutGhost() {
   return quickShortcutGhostEl;
 }
 
-function clearQuickShortcutDragState() {
+function clearQuickShortcutDragState({ restoreElement = true } = {}) {
+  const listEl = quickShortcutDragState?.listEl || null;
+  const draggedEl = quickShortcutDraggedEl;
+  const slotEl = quickShortcutSlotEl;
+
+  if (listEl) {
+    settleQuickShortcutItems(listEl);
+  }
+
   quickShortcutDragState = null;
   quickShortcutDraggedId = '';
   document.body.classList.remove('quick-shortcut-list-dragging');
@@ -1357,8 +1365,15 @@ function clearQuickShortcutDragState() {
   quickShortcutDraggedEl = null;
   quickShortcutGhostEl?.remove();
   quickShortcutGhostEl = null;
-  quickShortcutSlotEl?.remove();
   quickShortcutSlotEl = null;
+
+  if (slotEl) {
+    if (restoreElement && draggedEl && slotEl.isConnected) {
+      slotEl.replaceWith(draggedEl);
+    } else {
+      slotEl.remove();
+    }
+  }
 }
 
 function clampQuickShortcutDragPoint(clientX, clientY) {
@@ -2143,6 +2158,12 @@ document.addEventListener('pointermove', (e) => {
   previewQuickShortcutOrder(e.clientX, e.clientY);
 });
 
+document.addEventListener('dragstart', (e) => {
+  if (e.target?.closest?.('.quick-shortcut-open')) {
+    e.preventDefault();
+  }
+});
+
 document.addEventListener('pointerup', async () => {
   if (!quickShortcutDraggedId || !quickShortcutDragState) return;
 
@@ -2155,14 +2176,30 @@ document.addEventListener('pointerup', async () => {
       })
       .filter(Boolean)
     : [];
-  clearQuickShortcutDragState();
+  clearQuickShortcutDragState({ restoreElement: true });
 
   if (!moved) return;
 
   quickShortcutSuppressClickUntil = Date.now() + 250;
   await saveQuickShortcutOrder(nextOrderIds);
+  lastQuickShortcutsRenderKey = '';
   await renderQuickShortcuts();
 });
+
+function cancelQuickShortcutDrag() {
+  if (!quickShortcutDraggedId && !quickShortcutDragState) return;
+  const moved = Boolean(quickShortcutDragState?.moved);
+  clearQuickShortcutDragState({ restoreElement: true });
+  if (moved) {
+    lastQuickShortcutsRenderKey = '';
+    void renderQuickShortcuts();
+  }
+}
+
+document.addEventListener('pointercancel', cancelQuickShortcutDrag);
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('blur', cancelQuickShortcutDrag);
+}
 
 document.addEventListener('input', (e) => {
   if (e.target.id === 'shortcutEditorUrl') {
