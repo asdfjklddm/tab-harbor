@@ -346,7 +346,11 @@ function detachSavedSessionTabToNewSession({
     return globalScope.location?.hash === '#saved-tabs' ? 'saved-tabs' : 'home';
   }
 
-  async function setWorkspacePage(page, { updateHash = true, render = true } = {}) {
+  // Default updateHash to false: calling history.replaceState on an overridden
+  // new-tab page replaces the browser's chrome://newtab/ or edge://newtab/
+  // virtual URL with chrome-extension://...#hash, which hides the native
+  // bookmarks/favorites bar when configured to "Only on new tabs".
+  async function setWorkspacePage(page, { updateHash = false, render = true } = {}) {
     sessionManagerPage = page === 'saved-tabs' ? 'saved-tabs' : 'home';
 
     document.querySelectorAll('[data-workspace-page]').forEach(panel => {

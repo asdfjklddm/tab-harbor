@@ -13,10 +13,9 @@
   <script src="theme-palettes.js"></script>
   <script src="theme-startup.js"></script>
 
-  <!-- New-tab focus workaround: must run before dashboard scripts. On a fresh
-       Ctrl+T tab Chrome pins focus to the address bar; a one-time self
-       navigation (?focus=1) turns the page into a navigated page so the
-       search field can claim focus. See focus-redirect.js. -->
+  <!-- Early search focus helper: claims search-input focus on DOMContentLoaded
+       when auto-focus is enabled, without navigating away from the native
+       new-tab URL so the browser keeps showing the NTP-only bookmarks/favorites bar. -->
   <script src="focus-redirect.js"></script>
 
   <!-- Fetch optional fonts without blocking startup; app.js enables them after mount. -->
@@ -95,7 +94,7 @@
     </div><!-- end .dashboard-columns -->
 
     <!-- ================================================================
-       FOOTER — global stats + refresh control
+       FOOTER — global stats
        ================================================================ -->
     <footer>
       <div class="footer-stats">
@@ -103,11 +102,6 @@
           <div class="stat-num" id="statTabs">—</div>
           <div class="stat-label">Open tabs</div>
         </div>
-      </div>
-      <div class="last-refresh">
-        <span class="footer-credit"><a class="footer-credit-link" href="https://github.com/V-IOLE-T/tab-harbor"
-            target="_top">Tab Harbor</a> by <a class="footer-credit-link" href="https://github.com/V-IOLE-T"
-            target="_top">OO</a></span>
       </div>
     </footer>
     </main>

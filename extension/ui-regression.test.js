@@ -424,15 +424,12 @@ test('root manifest mirrors the Edge unpacked entry points', () => {
   assert.match(manifest, /"default_popup": "extension\/popup\/popup\.html"/);
 });
 
-test('footer credits point to the repo and OO GitHub profile', () => {
+test('footer omits the Tab Harbor by OO credit line', () => {
   const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
 
-  assert.match(
-    html,
-    /class="footer-credit"[\s\S]*href="https:\/\/github\.com\/V-IOLE-T\/tab-harbor"[\s\S]*>Tab Harbor<\/a> by <a class="footer-credit-link" href="https:\/\/github\.com\/V-IOLE-T"[\s\S]*>OO<\/a>/
-  );
-  assert.match(css, /\.footer-credit-link\s*\{/);
-  assert.match(css, /\.footer-credit-link:hover,\s*\.footer-credit-link:focus-visible\s*\{/);
+  assert.doesNotMatch(html, /class="footer-credit"/);
+  assert.doesNotMatch(html, /Tab Harbor<\/a>\s*by\s*<a[^>]*>OO<\/a>/);
+  assert.doesNotMatch(css, /\.footer-credit-link\s*\{/);
 });
 
 test('group nav reorder animation uses FLIP-style transition for sibling icons', () => {
@@ -628,10 +625,15 @@ test('theme menu styles and custom background layer are defined', () => {
   assert.match(html, /id="headerSearchSuggestions"/);
   assert.match(html, /id="headerSearchSuggestionsHint"/);
   assert.match(html, /<script src="search-suggestions\.js"><\/script>/);
-  // New-tab focus workaround: the redirect script runs before dashboard scripts
-  // and gates both ?focus=1 self-navigation and early DOMContentLoaded focus on
-  // tabHarborAutoFocusSearch, without unconditional static `autofocus` in HTML.
+  // Early new-tab focus helper: runs before dashboard scripts and focuses on
+  // DOMContentLoaded without self-navigating away from the native new-tab URL
+  // (which would hide the browser's NTP-only bookmarks/favorites bar), and
+  // without unconditional static `autofocus` in HTML.
+  const focusRedirectJs = fs.readFileSync(path.join(__dirname, 'focus-redirect.js'), 'utf8');
+  const sessionManagerJs = fs.readFileSync(path.join(__dirname, 'session-manager.js'), 'utf8');
   assert.match(html, /<script src="focus-redirect\.js"><\/script>[\s\S]*<link rel="preconnect"/);
+  assert.doesNotMatch(focusRedirectJs, /location\.replace\s*\(/);
+  assert.match(sessionManagerJs, /async function setWorkspacePage\(page,\s*\{\s*updateHash\s*=\s*false,/);
   assert.doesNotMatch(html, /id="headerSearchInput"[^>]*\bautofocus\b/);
   assert.match(runtimeJs, /function isAutoFocusSearchEnabled\(\)/);
   assert.match(runtimeJs, /function isTabHarborNewTabUrl\(/);

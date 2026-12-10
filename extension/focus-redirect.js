@@ -1,26 +1,23 @@
 'use strict';
 
 /**
- * focus-redirect.js — new-tab focus workaround
+ * focus-redirect.js — early new-tab search focus without URL navigation
  *
- * Chrome's documented behavior: when the user creates a NEW tab (Ctrl+T), the
- * address bar always receives focus first, and a new-tab override page cannot
- * reliably claim it. Refreshing or navigating to the same page does NOT trigger
- * that behavior, which is why a plain focus() call works after a reload but
- * not after Ctrl+T.
+ * IMPORTANT: Do NOT redirect the page via `location.replace` (or mutate the URL
+ * via `history.replaceState`) on the new-tab override page. When an extension
+ * overrides `newtab` via `chrome_url_overrides`, Chromium/Edge keep the tab's
+ * `chrome://newtab/` or `edge://newtab/` so browser-native New Tab Page UI —
+ * including the bookmarks/favorites bar in "Only on new tabs" mode
+ * ("仅在新标签页显示收藏栏") — stays visible. Self-navigating to
+ * `chrome-extension://.../index.html?focus=1` replaces that virtual URL and
+ * immediately causes the browser to hide the bookmarks/favorites bar.
  *
- * The community-verified workaround (Stack Overflow 16684663) is to force one
- * self-navigation: loading the page with a `?focus=1` query makes it a
- * navigated page instead of a freshly-created new-tab page, after which Chrome
- * no longer pins focus to the address bar and focus() takes effect.
- *
- * This script must run after the startup theme and before dashboard scripts so
- * the redirect happens before any dashboard logic runs. When the user turns off
- * auto-focus search (mirrored as `tabHarborAutoFocusSearch = '0'` in
- * localStorage), neither the self-navigation nor early focus runs.
+ * Instead, claim focus directly on `DOMContentLoaded` whenever auto-focus is
+ * enabled (not disabled via `tabHarborAutoFocusSearch = '0'` in localStorage),
+ * without putting an unconditional `autofocus` attribute in static HTML.
  */
 
-(function focusRedirectOnce() {
+(function focusSearchOnReady() {
   let autoFocusDisabled = false;
   try {
     autoFocusDisabled = localStorage.getItem('tabHarborAutoFocusSearch') === '0';
@@ -28,15 +25,6 @@
 
   if (autoFocusDisabled) return;
 
-  if (location.search.indexOf('focus=1') === -1) {
-    const target = `${location.pathname}?focus=1${location.hash}`;
-    location.replace(target);
-    return;
-  }
-
-  // On the post-redirect load (?focus=1), claim focus as soon as the search
-  // input enters the DOM — without putting an unconditional `autofocus`
-  // attribute in static HTML that would also fire when auto-focus is disabled.
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
     document.addEventListener('DOMContentLoaded', () => {
       try {
